@@ -16,7 +16,11 @@ export interface AiOptions {
     extraRedactions?: RegExp[];
 }
 export declare const DEFAULT_MODELS: Record<AiProvider, string>;
-export declare function aiOptionsFromEnv(env?: NodeJS.ProcessEnv): AiOptions | undefined;
+/**
+ * Reads AI settings from the environment. Empty values count as unset: the GitHub Action
+ * passes every optional input through, so `SPECTRA_AI_PROVIDER=''` is the normal case.
+ */
+export declare function aiOptionsFromEnv(env?: NodeJS.ProcessEnv, warn?: (msg: string) => void): AiOptions | undefined;
 export declare const SYSTEM_PROMPT = "You are a senior test automation engineer triaging failed end-to-end tests (usually Playwright).\nYou get one group of failures that share the same error signature.\nExplain the most likely root cause and the most useful next step for the engineer.\nBe concrete and short. Never invent file names or code that is not in the input.\nReply with ONLY a JSON object, no markdown, with exactly these keys:\n{\"summary\": string (max 25 words, what is failing),\n \"likelyCause\": string (max 40 words),\n \"suggestedFix\": string (max 60 words, actionable; may include a short code hint),\n \"category\": one of \"locator\" | \"timing\" | \"test-data\" | \"environment\" | \"product-bug\" | \"assertion\" | \"unknown\",\n \"confidence\": number between 0 and 1}";
 export declare function buildPrompt(cluster: Cluster, tests: TestCase[], maxChars: number, extra?: RegExp[]): string;
 export declare function parseInsight(text: string, model?: string): AiInsight;

@@ -80,7 +80,7 @@ export async function generate(opts) {
     const history = loadHistory(opts.historyFile);
     annotateWithHistory(tests, history);
     const clusters = clusterFailures(tests);
-    const ai = opts.ai === false ? undefined : (opts.ai ?? aiOptionsFromEnv());
+    const ai = opts.ai === false ? undefined : (opts.ai ?? aiOptionsFromEnv(process.env, log));
     const aiCache = { ...history.aiCache };
     if (ai && clusters.length) {
         const byId = new Map(tests.map((t) => [t.id, t]));
