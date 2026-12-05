@@ -157,13 +157,35 @@ export async function callModel(prompt, opts, fetchImpl = fetch) {
     return json.choices?.[0]?.message?.content ?? '';
 }
 /**
+ * A usable cached insight for this signature, or undefined. Signatures come from error
+ * text, so only own keys count: "__proto__" or "constructor" must not match built-ins
+ * of Object. The cache is read from history.json, so entries are checked too.
+ */
+function cachedInsight(cache, signature) {
+    if (!Object.prototype.hasOwnProperty.call(cache, signature))
+        return undefined;
+    const v = cache[signature];
+    if (!v || typeof v !== 'object')
+        return undefined;
+    if (typeof v.summary !== 'string' && typeof v.likelyCause !== 'string')
+        return undefined;
+    return {
+        summary: typeof v.summary === 'string' ? v.summary : '',
+        likelyCause: typeof v.likelyCause === 'string' ? v.likelyCause : '',
+        suggestedFix: typeof v.suggestedFix === 'string' ? v.suggestedFix : '',
+        category: CATEGORIES.includes(v.category) ? v.category : 'unknown',
+        confidence: Math.min(1, Math.max(0, Number(v.confidence) || 0)),
+        model: typeof v.model === 'string' ? v.model : undefined,
+    };
+}
+/**
  * Adds `ai` to each cluster. Cached answers (by signature) are reused without a call.
  * Failures are recorded on the cluster as `aiError` and never thrown.
  */
 export async function explainClusters(clusters, testsById, opts, cache, fetchImpl, log = () => { }) {
     const result = { calls: 0, cacheHits: 0, errors: 0 };
     for (const c of clusters) {
-        const cached = cache[c.signature];
+        const cached = cachedInsight(cache, c.signature);
         if (cached) {
             c.ai = { ...cached, cached: true };
             result.cacheHits++;
@@ -176,7 +198,9 @@ export async function explainClusters(clusters, testsById, opts, cache, fetchImp
             const tests = c.testIds.map((id) => testsById.get(id)).filter((t) => !!t);
             const text = await callModel(buildPrompt(c, tests, opts.maxChars, opts.extraRedactions), opts, fetchImpl);
             c.ai = parseInsight(text, opts.model);
-            cache[c.signature] = { ...c.ai, cached: undefined };
+            // defineProperty, not `cache[key] =`: a signature such as "__proto__" must become
+            // an ordinary entry, not replace the object's prototype.
+            Object.defineProperty(cache, c.signature, { value: { ...c.ai, cached: undefined }, enumerable: true, writable: true, configurable: true });
         }
         catch (e) {
             result.errors++;
