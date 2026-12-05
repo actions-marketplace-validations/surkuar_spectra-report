@@ -60,6 +60,63 @@ jobs:
           npm run demo -- --mock-ai
           test -s demo-report/index.html || { echo "::error::Demo did not produce demo-report/index.html"; exit 1; }
 
+  # Runs the real composite Action (uses: ./) with the env action.yml actually builds,
+  # against a local mock AI server: no key, network or gh-pages writes needed.
+  action-e2e:
+    name: Action end to end (${{ matrix.ai }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ai: anthropic
+            anthropic-key: mock-anthropic-key
+            openai-key: ''
+            base-url: http://127.0.0.1:8787
+          - ai: openai
+            anthropic-key: ''
+            openai-key: mock-openai-key
+            base-url: http://127.0.0.1:8787/v1
+          - ai: none
+            anthropic-key: ''
+            openai-key: ''
+            base-url: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # No npm ci or build: the Action runs the committed dist/, exactly as users get it.
+      - name: Start mock AI server
+        run: |
+          node scripts/mock-ai.mjs 8787 "$RUNNER_TEMP/mock-ai.jsonl" &
+          for _ in $(seq 1 50); do curl -sf http://127.0.0.1:8787/health >/dev/null && exit 0; sleep 0.2; done
+          echo "::error::mock AI server did not start"; exit 1
+      - name: Spectra Report (this repo's Action)
+        id: spectra
+        uses: ./
+        with:
+          results-dir: ''
+          junit: test/fixtures/action-e2e.xml
+          report-dir: e2e-report
+          publish: 'false'
+          comment-on-pr: 'false'
+          # A branch that never exists, so no gh-pages history or AI cache leaks in.
+          pages-branch: spectra-e2e-no-such-branch
+          anthropic-api-key: ${{ matrix.anthropic-key }}
+          openai-api-key: ${{ matrix.openai-key }}
+          ai-base-url: ${{ matrix.base-url }}
+      - name: Check report, outputs and AI calls
+        env:
+          OUT_TOTAL: ${{ steps.spectra.outputs.total }}
+          OUT_PASSED: ${{ steps.spectra.outputs.passed }}
+          OUT_FAILED: ${{ steps.spectra.outputs.failed }}
+          OUT_FLAKY: ${{ steps.spectra.outputs.flaky }}
+          OUT_PASS_RATE: ${{ steps.spectra.outputs.pass-rate }}
+          MODE: ${{ matrix.ai }}
+        run: node scripts/check-action-e2e.mjs e2e-report "$MODE" "$RUNNER_TEMP/mock-ai.jsonl"
+
   dogfood:
     name: Dogfood (report this repo with its own Action)
     needs: test
