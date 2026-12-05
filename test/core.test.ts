@@ -253,6 +253,55 @@ test('safeJson cannot break out of a script context', () => {
   assert.deepEqual(JSON.parse(s), { m: '</script><script>alert(1)</script> ' });
 });
 
+test('AI cache: signatures named like Object built-ins are ordinary keys (no crash, no prototype change)', async () => {
+  let calls = 0;
+  const fetchImpl: FetchLike = async () => {
+    calls++;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ content: [{ type: 'text', text: '{"summary":"S","likelyCause":"C","suggestedFix":"F","category":"timing","confidence":0.6}' }] }) };
+  };
+  const tests = ['__proto__', 'constructor', 'toString', 'hasOwnProperty'].map((m, i) => tc(String(i), 'failed', m));
+  const clusters = clusterFailures(tests);
+  assert.deepEqual(clusters.map((c) => c.signature).sort(), ['__proto__', 'constructor', 'hasOwnProperty', 'toString']);
+  const cache: Record<string, any> = {};
+  const byId = new Map(tests.map((t) => [t.id, t]));
+  const r = await explainClusters(clusters, byId, { ...aiOpts, maxClusters: 10 }, cache, fetchImpl);
+  // None of them may count as a cache hit on a built-in.
+  assert.equal(r.cacheHits, 0);
+  assert.equal(calls, 4);
+  assert.ok(clusters.every((c) => c.ai?.summary === 'S'));
+  assert.equal(Object.getPrototypeOf(cache), Object.prototype);
+  assert.deepEqual(Object.keys(cache).sort(), ['__proto__', 'constructor', 'hasOwnProperty', 'toString']);
+  // Survives the history.json round trip, then all four are cache hits.
+  const reloaded = JSON.parse(JSON.stringify(nextHistory({ ...emptyHistory(), aiCache: cache }, { run: { id: 'r' }, tests: [] } as any))).aiCache;
+  for (const c of clusters) delete c.ai;
+  const r2 = await explainClusters(clusters, byId, { ...aiOpts, maxClusters: 0 }, { ...reloaded }, fetchImpl);
+  assert.equal(r2.cacheHits, 4);
+  assert.equal(calls, 4);
+  // The summary renders instead of crashing.
+  assert.match(renderSummary({ schemaVersion: 1, generator: 'x', generatedAt: '', run: { id: 'r', startedAt: '', durationMs: 1, framework: 'p' }, stats: { total: 4, passed: 0, failed: 4, flaky: 0, skipped: 0 }, tests, clusters, trend: [] }), /AI hint/);
+});
+
+test('AI cache: malformed entries from history.json count as a miss', async () => {
+  let calls = 0;
+  const fetchImpl: FetchLike = async () => {
+    calls++;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ content: [{ type: 'text', text: '{"summary":"fresh","likelyCause":"C","suggestedFix":"F","category":"timing","confidence":0.6}' }] }) };
+  };
+  const tests = [tc('a', 'failed', 'boom a'), tc('b', 'failed', 'other b'), tc('c', 'failed', 'third c')];
+  const clusters = clusterFailures(tests);
+  const [s0, s1, s2] = clusters.map((c) => c.signature);
+  const cache: Record<string, any> = { [s0]: 'not an object', [s1]: { category: 'locator' }, [s2]: { summary: 'old', category: 'bogus', confidence: 9 } };
+  const r = await explainClusters(clusters, new Map(tests.map((t) => [t.id, t])), { ...aiOpts, maxClusters: 10 }, cache, fetchImpl);
+  assert.equal(r.cacheHits, 1);
+  assert.equal(calls, 2);
+  assert.equal(clusters[0].ai?.summary, 'fresh');
+  assert.equal(clusters[1].ai?.summary, 'fresh');
+  assert.equal(clusters[2].ai?.summary, 'old');
+  assert.equal(clusters[2].ai?.category, 'unknown');
+  assert.equal(clusters[2].ai?.confidence, 1);
+  assert.equal(clusters[2].ai?.suggestedFix, '');
+});
+
 test('generate merges shards, copies attachments and writes history', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spectra-'));
   const mk = (name: string, tests: TestCase[]) => {
