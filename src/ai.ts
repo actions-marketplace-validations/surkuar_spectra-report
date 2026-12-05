@@ -26,22 +26,50 @@ export const DEFAULT_MODELS: Record<AiProvider, string> = {
   openai: 'gpt-4.1-mini',
 };
 
-export function aiOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): AiOptions | undefined {
-  if (env.SPECTRA_AI === 'off' || env.SPECTRA_AI === 'false') return undefined;
-  const explicit = env.SPECTRA_AI_PROVIDER as AiProvider | undefined;
-  const provider: AiProvider | undefined =
-    explicit ?? (env.ANTHROPIC_API_KEY ? 'anthropic' : env.OPENAI_API_KEY ? 'openai' : undefined);
+/**
+ * Reads AI settings from the environment. Empty values count as unset: the GitHub Action
+ * passes every optional input through, so `SPECTRA_AI_PROVIDER=''` is the normal case.
+ */
+export function aiOptionsFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  warn: (msg: string) => void = (m) => console.error(m),
+): AiOptions | undefined {
+  const str = (name: string): string | undefined => env[name]?.trim() || undefined;
+  const ai = str('SPECTRA_AI')?.toLowerCase();
+  if (ai === 'off' || ai === 'false') return undefined;
+
+  let provider: AiProvider | undefined;
+  const explicit = str('SPECTRA_AI_PROVIDER')?.toLowerCase();
+  if (explicit === 'anthropic' || explicit === 'openai') provider = explicit;
+  else {
+    if (explicit) warn(`spectra: unknown SPECTRA_AI_PROVIDER "${explicit}" (expected anthropic or openai); choosing from the API key set`);
+    provider = str('ANTHROPIC_API_KEY') ? 'anthropic' : str('OPENAI_API_KEY') ? 'openai' : undefined;
+  }
   if (!provider) return undefined;
-  const apiKey = env.SPECTRA_AI_API_KEY ?? (provider === 'anthropic' ? env.ANTHROPIC_API_KEY : env.OPENAI_API_KEY);
-  if (!apiKey && !env.SPECTRA_AI_BASE_URL) return undefined;
+
+  const apiKey = str('SPECTRA_AI_API_KEY') ?? str(provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY');
+  const baseUrl = str('SPECTRA_AI_BASE_URL');
+  if (!apiKey && !baseUrl) {
+    if (explicit) warn(`spectra: SPECTRA_AI_PROVIDER is ${provider} but no API key or base URL is set; AI is off`);
+    return undefined;
+  }
+
+  const num = (name: string, fallback: number, min: number): number => {
+    const raw = str(name);
+    if (raw === undefined) return fallback;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= min) return Math.floor(n);
+    warn(`spectra: ignoring ${name}="${raw}" (expected a number >= ${min}); using ${fallback}`);
+    return fallback;
+  };
   return {
     provider,
     apiKey: apiKey ?? '',
-    model: env.SPECTRA_AI_MODEL || DEFAULT_MODELS[provider],
-    baseUrl: env.SPECTRA_AI_BASE_URL || undefined,
-    maxClusters: Number(env.SPECTRA_AI_MAX_CLUSTERS ?? 10),
-    maxChars: Number(env.SPECTRA_AI_MAX_CHARS ?? 6000),
-    timeoutMs: Number(env.SPECTRA_AI_TIMEOUT_MS ?? 30000),
+    model: str('SPECTRA_AI_MODEL') ?? DEFAULT_MODELS[provider],
+    baseUrl,
+    maxClusters: num('SPECTRA_AI_MAX_CLUSTERS', 10, 0),
+    maxChars: num('SPECTRA_AI_MAX_CHARS', 6000, 1),
+    timeoutMs: num('SPECTRA_AI_TIMEOUT_MS', 30000, 1),
   };
 }
 

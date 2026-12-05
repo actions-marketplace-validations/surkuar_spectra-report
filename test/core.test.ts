@@ -7,7 +7,7 @@ import { clusterFailures, errorSignature, extractLocator, normalizeLine } from '
 import { flakeRate, annotateWithHistory, emptyHistory, nextHistory } from '../src/history.js';
 import { redact } from '../src/redact.js';
 import { importJUnit, parseXml } from '../src/importers/junit.js';
-import { buildPrompt, explainClusters, parseInsight, type AiOptions, type FetchLike } from '../src/ai.js';
+import { aiOptionsFromEnv, buildPrompt, explainClusters, parseInsight, type AiOptions, type FetchLike } from '../src/ai.js';
 import { renderSummary, COMMENT_MARKER } from '../src/summary.js';
 import { generate, safeJson } from '../src/generate.js';
 import type { HistoryEntry, RawRun, Status, TestCase } from '../src/types.js';
@@ -167,6 +167,58 @@ test('explainClusters calls once per group, caches, caps calls and never throws'
   assert.equal(r2.cacheHits, 1);
   assert.equal(calls.length, 0);
   assert.equal(clusters[0].ai?.cached, true);
+});
+
+// The env action.yml produces when only an API key input is set: every other input is ''.
+const actionEnv = (over: Record<string, string> = {}): NodeJS.ProcessEnv => ({
+  ANTHROPIC_API_KEY: '',
+  OPENAI_API_KEY: '',
+  SPECTRA_AI_PROVIDER: '',
+  SPECTRA_AI_MODEL: '',
+  SPECTRA_AI_BASE_URL: '',
+  SPECTRA_AI_MAX_CLUSTERS: '10',
+  ...over,
+});
+
+test('aiOptionsFromEnv: empty Action inputs count as unset (#6)', () => {
+  const warnings: string[] = [];
+  const warn = (m: string) => warnings.push(m);
+  const a = aiOptionsFromEnv(actionEnv({ ANTHROPIC_API_KEY: 'sk-ant-x' }), warn);
+  assert.equal(a?.provider, 'anthropic');
+  assert.equal(a?.apiKey, 'sk-ant-x');
+  assert.equal(a?.model, 'claude-haiku-5-5');
+  assert.equal(a?.baseUrl, undefined);
+  assert.equal(a?.maxClusters, 10);
+  const o = aiOptionsFromEnv(actionEnv({ OPENAI_API_KEY: 'sk-o' }), warn);
+  assert.equal(o?.provider, 'openai');
+  assert.equal(o?.model, 'gpt-4.1-mini');
+  assert.equal(aiOptionsFromEnv(actionEnv(), warn), undefined);
+  // Empty number inputs fall back to defaults instead of becoming 0.
+  const n = aiOptionsFromEnv(actionEnv({ ANTHROPIC_API_KEY: 'k', SPECTRA_AI_MAX_CLUSTERS: '', SPECTRA_AI_TIMEOUT_MS: ' ' }), warn);
+  assert.equal(n?.maxClusters, 10);
+  assert.equal(n?.timeoutMs, 30000);
+  assert.deepEqual(warnings, []);
+});
+
+test('aiOptionsFromEnv: provider is case-insensitive; bad values warn instead of silently disabling', () => {
+  const warnings: string[] = [];
+  const warn = (m: string) => warnings.push(m);
+  assert.equal(aiOptionsFromEnv(actionEnv({ OPENAI_API_KEY: 'k', SPECTRA_AI_PROVIDER: ' OpenAI ' }), warn)?.provider, 'openai');
+  assert.equal(warnings.length, 0);
+  const bad = aiOptionsFromEnv(actionEnv({ ANTHROPIC_API_KEY: 'k', SPECTRA_AI_PROVIDER: 'claude' }), warn);
+  assert.equal(bad?.provider, 'anthropic');
+  assert.match(warnings[0], /unknown SPECTRA_AI_PROVIDER "claude"/);
+  const max = aiOptionsFromEnv(actionEnv({ ANTHROPIC_API_KEY: 'k', SPECTRA_AI_MAX_CLUSTERS: 'ten' }), warn);
+  assert.equal(max?.maxClusters, 10);
+  assert.match(warnings[1], /SPECTRA_AI_MAX_CLUSTERS="ten"/);
+  assert.equal(aiOptionsFromEnv(actionEnv({ ANTHROPIC_API_KEY: 'k', SPECTRA_AI_MAX_CLUSTERS: '0' }), warn)?.maxClusters, 0);
+  // An explicit provider with no key says why AI is off.
+  assert.equal(aiOptionsFromEnv(actionEnv({ SPECTRA_AI_PROVIDER: 'openai' }), warn), undefined);
+  assert.match(warnings[2], /no API key or base URL/);
+  // A base URL alone (e.g. local Ollama) still enables AI without a key.
+  const ollama = aiOptionsFromEnv(actionEnv({ SPECTRA_AI_PROVIDER: 'openai', SPECTRA_AI_BASE_URL: 'http://localhost:11434/v1' }), warn);
+  assert.equal(ollama?.apiKey, '');
+  assert.equal(aiOptionsFromEnv(actionEnv({ ANTHROPIC_API_KEY: 'k', SPECTRA_AI: 'OFF' }), warn), undefined);
 });
 
 test('OpenAI-compatible provider uses chat completions', async () => {

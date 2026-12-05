@@ -105,7 +105,7 @@ export async function generate(opts: GenerateOptions): Promise<GenerateResult> {
   annotateWithHistory(tests, history);
   const clusters = clusterFailures(tests);
 
-  const ai = opts.ai === false ? undefined : (opts.ai ?? aiOptionsFromEnv());
+  const ai = opts.ai === false ? undefined : (opts.ai ?? aiOptionsFromEnv(process.env, log));
   const aiCache: Record<string, AiInsight> = { ...history.aiCache };
   if (ai && clusters.length) {
     const byId = new Map(tests.map((t) => [t.id, t]));
