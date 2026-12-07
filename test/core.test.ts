@@ -7,7 +7,7 @@ import { clusterFailures, errorSignature, extractLocator, failureGroups, flakyGr
 import { flakeRate, annotateWithHistory, emptyHistory, nextHistory } from '../src/history.js';
 import { redact, redactTest } from '../src/redact.js';
 import { importJUnit, parseXml } from '../src/importers/junit.js';
-import { aiOptionsFromEnv, buildPrompt, explainClusters, parseInsight, type AiOptions, type FetchLike } from '../src/ai.js';
+import { aiOptionsFromEnv, buildPrompt, buildRunContext, explainClusters, parseInsight, type AiOptions, type FetchLike } from '../src/ai.js';
 import { renderSummary, COMMENT_MARKER } from '../src/summary.js';
 import { generate, safeJson } from '../src/generate.js';
 import type { HistoryEntry, RawRun, Status, TestCase } from '../src/types.js';
@@ -198,6 +198,69 @@ test('buildPrompt is redacted and bounded', () => {
   assert.ok(p.length <= 300);
   assert.ok(!p.includes('pw123'));
   assert.ok(!p.includes('abcdefghijklmnopqrstu'));
+});
+
+// A run like the replayed Element ones: one large group carries the real cause.
+function runWithSharedCause(): TestCase[] {
+  const sdk = ['s1', 's2', 's3'].map((id) => tc(id, 'failed', 'page.evaluateHandle: TypeError: window.matrixcs.MemoryCryptoStore is not a constructor'));
+  const toast = tc('t1', 'failed', [
+    "Error: expect(locator).toBeVisible() failed — locator('.mx_Toast_toast').filter({ hasText: 'Notifications' })",
+    'Call log:',
+    "  - waiting for locator('.mx_Toast_toast')",
+    "    - found locator('.mx_Toast_toast').filter({ hasText: 'Failed to load service worker' }), intercepting action to run the handler",
+  ].join('\n'));
+  const shell = tc('m1', 'failed', "expect(locator).toBeVisible() failed — locator('.mx_MatrixChat')");
+  return [...sdk, toast, shell];
+}
+
+test('buildRunContext lists the other groups with their most specific evidence', () => {
+  const tests = runWithSharedCause();
+  const byId = new Map(tests.map((t) => [t.id, t]));
+  const clusters = clusterFailures(tests);
+  const shell = clusters.find((c) => c.signature.includes('mx_MatrixChat'))!;
+  const ctx = buildRunContext(shell, clusters, byId);
+  assert.match(ctx, /this run has 5 failed and 0 flaky tests in 3 groups/);
+  assert.match(ctx, /- 3 tests: .*MemoryCryptoStore is not a constructor/);
+  // the toast group's signature says "Notifications"; the evidence line names the toast that blocks
+  assert.match(ctx, /evidence: found locator\('\.mx_Toast_toast'\)\.filter\(\{ hasText: 'Failed to load service worker' \}\)/);
+  assert.ok(!ctx.includes('mx_MatrixChat'), 'the group itself is not listed');
+  assert.equal(buildRunContext(clusters[0], [clusters[0]], byId), '', 'no context when the run has one group');
+  const many = Array.from({ length: 8 }, (_, i) => tc(`x${i}`, 'failed', `distinct failure ${'abcdefgh'[i]} happened`));
+  const manyClusters = clusterFailures(many);
+  const listed = buildRunContext(manyClusters[0], manyClusters, new Map(many.map((t) => [t.id, t]))).split('\n').filter((l) => l.startsWith('- '));
+  assert.equal(listed.length, 5, 'at most 5 other groups');
+});
+
+test('buildPrompt keeps run context within maxChars, shortens the body first, and redacts it', () => {
+  const t = tc('1', 'failed', 'boom '.repeat(400));
+  const [c] = clusterFailures([t]);
+  const ctx = 'Run context: other group failed with Bearer abcdefghijklmnopqrstu';
+  const p = buildPrompt(c, [t], 1000, [], ctx);
+  assert.ok(p.length <= 1000, `prompt is ${p.length} chars`);
+  assert.match(p, /\n\nRun context: other group failed with /, 'context is appended in full after the shortened body');
+  assert.ok(!p.includes('abcdefghijklmnopqrstu'));
+  // no room: the group's own evidence wins and the context is dropped
+  assert.ok(!buildPrompt(c, [t], 100, [], ctx).includes('Run context'));
+});
+
+test('explainClusters sends run context by default; SPECTRA_AI_RUN_CONTEXT=off removes it', async () => {
+  const prompts: string[] = [];
+  const fetchImpl: FetchLike = async (_url, init) => {
+    prompts.push(JSON.parse(init.body).messages[0].content);
+    return { ok: true, status: 200, text: async () => JSON.stringify({ content: [{ type: 'text', text: '{"summary":"S","likelyCause":"C","suggestedFix":"F","category":"environment","confidence":0.6}' }] }) };
+  };
+  const tests = runWithSharedCause();
+  const byId = new Map(tests.map((t) => [t.id, t]));
+  await explainClusters(clusterFailures(tests), byId, { ...aiOpts, maxClusters: 3 }, {}, fetchImpl);
+  assert.equal(prompts.length, 3);
+  assert.ok(prompts.every((p) => p.includes('Run context:')));
+  assert.match(prompts[2], /MemoryCryptoStore/, 'a small group sees the large group');
+  prompts.length = 0;
+  const off = aiOptionsFromEnv({ ANTHROPIC_API_KEY: 'k', SPECTRA_AI_RUN_CONTEXT: 'off' })!;
+  assert.equal(off.runContext, false);
+  assert.equal(aiOptionsFromEnv({ ANTHROPIC_API_KEY: 'k' })!.runContext, true);
+  await explainClusters(clusterFailures(tests), byId, { ...aiOpts, maxClusters: 3, runContext: false }, {}, fetchImpl);
+  assert.ok(prompts.every((p) => !p.includes('Run context:')));
 });
 
 test('explainClusters calls once per group, caches, caps calls and never throws', async () => {
