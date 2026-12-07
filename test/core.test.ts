@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { clusterFailures, errorSignature, extractLocator, normalizeLine } from '../src/cluster.js';
+import { clusterFailures, errorSignature, extractLocator, failureGroups, flakyGroups, normalizeLine, primaryError } from '../src/cluster.js';
 import { flakeRate, annotateWithHistory, emptyHistory, nextHistory } from '../src/history.js';
 import { redact, redactTest } from '../src/redact.js';
 import { importJUnit, parseXml } from '../src/importers/junit.js';
@@ -53,6 +53,66 @@ test('same cause with different timeouts groups together; different locators do 
   assert.equal(clusters[0].testIds.length, 2);
   assert.equal(tests[0].clusterId, clusters[0].id);
   assert.equal(tests[3].clusterId, undefined);
+});
+
+// Shaped like element-hq/element-web#29698: a flaky timeout whose real cause is in the second error.
+const GENERIC_TIMEOUT = 'Test timeout of 30000ms exceeded.';
+const overlayError = (target: string) =>
+  `Error: locator.click: Test timeout of 30000ms exceeded.\nCall log:\n  - waiting for locator('${target}').getByRole('button', { name: 'Expand' })\n` +
+  `      - <svg>…</svg> from <div class="mx_JumpToBottomButton">…</div> subtree intercepts pointer events`;
+
+function flakyTc(id: string, errors: string[]): TestCase {
+  const failedRun = { retry: 0, status: 'timedOut' as const, durationMs: 30000, errors: errors.map((message) => ({ message })), steps: [{ title: 'Click', durationMs: 30000, error: 'timeout', steps: [] }], attachments: [], stdout: [], stderr: [] };
+  const passedRun = { retry: 1, status: 'passed' as const, durationMs: 3000, errors: [], steps: [{ title: 'Fixture "browser"', durationMs: 5, steps: [] }], attachments: [], stdout: [], stderr: [] };
+  return tc(id, 'flaky', undefined, { attempts: [failedRun, passedRun] });
+}
+
+test('primaryError skips the generic test timeout when a more specific error exists', () => {
+  const t = flakyTc('k', [GENERIC_TIMEOUT, overlayError('.mx_GenericEventListSummary')]);
+  assert.match(primaryError(t)!.message, /intercepts pointer events/);
+  // Only the generic error: it is still used.
+  assert.equal(primaryError(tc('g', 'failed', GENERIC_TIMEOUT))!.message, GENERIC_TIMEOUT);
+  // Timeouts with different stuck locators no longer collapse into one "Test timeout" group.
+  const a = tc('a', 'failed', undefined, { attempts: [{ ...t.attempts[0] }] });
+  const b = tc('b', 'failed', undefined, { attempts: [{ ...t.attempts[0], errors: [{ message: GENERIC_TIMEOUT }, { message: overlayError('#composer') }] }] });
+  a.status = b.status = 'failed';
+  assert.equal(clusterFailures([a, b]).length, 2);
+});
+
+test('flaky tests are grouped by their failed attempt, after failure groups', () => {
+  const failed = tc('f', 'failed', "expect(locator).toBeVisible() failed\nLocator: getByRole('dialog')");
+  const sameCause = tc('s', 'flaky', undefined, {
+    attempts: [
+      { ...failed.attempts[0], status: 'failed' },
+      { ...failed.attempts[0], retry: 1, status: 'passed', errors: [] },
+    ],
+  });
+  const knock = flakyTc('k', [GENERIC_TIMEOUT, overlayError('.mx_GenericEventListSummary')]);
+  const tests = [knock, sameCause, failed, tc('p', 'passed')];
+  const clusters = clusterFailures(tests);
+  assert.equal(clusters.length, 2);
+  // The failure group (with a flaky member) ranks first; the flaky-only group second.
+  assert.deepEqual([clusters[0].failed, clusters[0].flaky], [1, 1]);
+  assert.deepEqual([clusters[1].failed, clusters[1].flaky], [0, 1]);
+  assert.deepEqual(failureGroups(clusters), [clusters[0]]);
+  assert.deepEqual(flakyGroups(clusters), [clusters[1]]);
+  assert.equal(knock.clusterId, clusters[1].id);
+  assert.equal(tests[3].clusterId, undefined);
+  // Groups from reports before 0.3 have no counts and stay failure groups.
+  const old = { ...clusters[0], failed: undefined, flaky: undefined };
+  assert.deepEqual(failureGroups([old]), [old]);
+  assert.deepEqual(flakyGroups([old]), []);
+});
+
+test('buildPrompt for a flaky group uses the failed attempt and says it passed on retry', () => {
+  const t = flakyTc('k', [GENERIC_TIMEOUT, overlayError('.mx_GenericEventListSummary')]);
+  const [c] = clusterFailures([t]);
+  const p = buildPrompt(c, [t], 6000);
+  assert.match(p, /mx_JumpToBottomButton.*intercepts pointer events/);
+  assert.match(p, /1 passed on retry/);
+  assert.match(p, /Status: flaky \(failed, then passed on retry\)/);
+  assert.match(p, /Failed steps: Click/); // from the failed attempt, not the passing retry
+  assert.ok(!p.includes('Fixture "browser"'));
 });
 
 test('flakeRate: retries and blips count, a lasting break does not', () => {
@@ -244,6 +304,16 @@ test('summary has the sticky marker, new failures and escapes pipes', () => {
   assert.match(md, /a \\\| b/);
   assert.match(md, /https:\/\/u\.github\.io\/r\/main\/1\/#\/test\/a/);
   assert.match(md, /1m 5s/);
+});
+
+test('summary counts only failure groups and gives flaky tests a likely cause', () => {
+  const f = tc('a', 'failed', 'boom');
+  const k = flakyTc('k', [GENERIC_TIMEOUT, overlayError('.mx_GenericEventListSummary')]);
+  const report: any = { run: { id: 'r', startedAt: '', durationMs: 1000 }, stats: { total: 2, passed: 0, failed: 1, flaky: 1, skipped: 0 }, tests: [f, k], clusters: clusterFailures([f, k]) };
+  const md = renderSummary(report);
+  assert.match(md, /Failure groups \(1\)/);
+  assert.match(md, /: 1 failed test</);
+  assert.match(md, /Flaky \(1\)[\s\S]*flake rate 0%\): locator\.click: Test timeout/);
 });
 
 test('safeJson cannot break out of a script context', () => {

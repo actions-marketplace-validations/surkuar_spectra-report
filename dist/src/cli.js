@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { generate } from './generate.js';
+import { failureGroups } from './cluster.js';
 import { passRate, VERSION } from './util.js';
 const HELP = `spectra ${VERSION}: AI-assisted test reports
 
@@ -85,8 +86,11 @@ async function main() {
             redact: args.bools.has('no-redact') ? false : undefined,
         });
         const s = report.stats;
+        // `failure-groups` keeps counting only groups with a failed test: workflows may gate on it.
+        const groups = failureGroups(report.clusters).length;
+        const flakyOnly = report.clusters.length - groups;
         console.error(`spectra: ${s.total} tests, ${s.passed} passed, ${s.failed} failed, ${s.flaky} flaky, ${s.skipped} skipped, ` +
-            `${report.clusters.length} failure group(s) -> ${path.resolve(outDir, 'index.html')}`);
+            `${groups} failure group(s)${flakyOnly ? `, ${flakyOnly} flaky group(s)` : ''} -> ${path.resolve(outDir, 'index.html')}`);
         setGithubOutputs({
             total: s.total,
             passed: s.passed,
@@ -94,7 +98,7 @@ async function main() {
             flaky: s.flaky,
             skipped: s.skipped,
             'pass-rate': (passRate(s) * 100).toFixed(1),
-            'failure-groups': report.clusters.length,
+            'failure-groups': groups,
         });
         return 0;
     }
