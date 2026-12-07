@@ -66,20 +66,31 @@ jobs:
     name: Action end to end (${{ matrix.ai }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write   # the federation case requests a real GitHub OIDC token
     strategy:
       fail-fast: false
       matrix:
         include:
           - ai: anthropic
             anthropic-key: mock-anthropic-key
+            federation-rule-id: ''
+            openai-key: ''
+            base-url: http://127.0.0.1:8787
+          - ai: federation
+            anthropic-key: ''
+            federation-rule-id: fdrl_mock
             openai-key: ''
             base-url: http://127.0.0.1:8787
           - ai: openai
             anthropic-key: ''
+            federation-rule-id: ''
             openai-key: mock-openai-key
             base-url: http://127.0.0.1:8787/v1
           - ai: none
             anthropic-key: ''
+            federation-rule-id: ''
             openai-key: ''
             base-url: ''
     steps:
@@ -105,6 +116,8 @@ jobs:
           # A branch that never exists, so no gh-pages history or AI cache leaks in.
           pages-branch: spectra-e2e-no-such-branch
           anthropic-api-key: ${{ matrix.anthropic-key }}
+          anthropic-federation-rule-id: ${{ matrix.federation-rule-id }}
+          anthropic-organization-id: ${{ matrix.federation-rule-id != '' && '00000000-0000-0000-0000-000000000000' || '' }}
           openai-api-key: ${{ matrix.openai-key }}
           ai-base-url: ${{ matrix.base-url }}
       - name: Check report, outputs and AI calls
@@ -115,7 +128,8 @@ jobs:
           OUT_FLAKY: ${{ steps.spectra.outputs.flaky }}
           OUT_PASS_RATE: ${{ steps.spectra.outputs.pass-rate }}
           OUT_FAILURE_GROUPS: ${{ steps.spectra.outputs.failure-groups }}
-          MODE: ${{ matrix.ai }}
+          # Fork pull requests cannot request an OIDC token: there the federation case must turn AI off cleanly.
+          MODE: ${{ matrix.ai == 'federation' && github.event.pull_request.head.repo.fork && 'none' || matrix.ai }}
         run: node scripts/check-action-e2e.mjs e2e-report "$MODE" "$RUNNER_TEMP/mock-ai.jsonl"
 
   dogfood:

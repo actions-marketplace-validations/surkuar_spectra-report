@@ -42,6 +42,21 @@ inputs:
   anthropic-api-key:
     description: 'Enables AI hints with Anthropic (recommended). Pass a secret.'
     default: ''
+  anthropic-federation-rule-id:
+    description: 'Keyless Anthropic auth (Workload Identity Federation): the federation rule id (fdrl_...). The job needs "permissions: id-token: write". Not a secret. Ignored when anthropic-api-key is set.'
+    default: ''
+  anthropic-organization-id:
+    description: 'Anthropic organization id, for Workload Identity Federation. Not a secret.'
+    default: ''
+  anthropic-workspace-id:
+    description: 'Anthropic workspace id (wrkspc_...), for Workload Identity Federation when the rule covers more than one workspace.'
+    default: ''
+  anthropic-service-account-id:
+    description: 'Anthropic service account id (svac_...), for Workload Identity Federation. Optional: the rule decides the account.'
+    default: ''
+  anthropic-oidc-audience:
+    description: 'Audience of the GitHub OIDC token sent to Anthropic. Must match the federation rule if it checks audience.'
+    default: 'https://api.anthropic.com'
   openai-api-key:
     description: 'Enables AI hints with OpenAI or any OpenAI-compatible API. Pass a secret.'
     default: ''
@@ -148,6 +163,16 @@ runs:
         fi
         rm -rf "$tmp"
 
+    - name: Install Spectra's runtime dependencies
+      # Only the Anthropic SDK; needed for Anthropic AI hints. Non-fatal: without it the report is
+      # still built and AI hints are skipped. --ignore-scripts: no install scripts run.
+      if: inputs.anthropic-api-key != '' || inputs.anthropic-federation-rule-id != '' || inputs.ai-provider == 'anthropic'
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error \
+          || echo "::warning::Spectra: could not install @anthropic-ai/sdk; AI hints are off for this run."
+
     - name: Generate report
       id: generate
       shell: bash
@@ -159,6 +184,11 @@ runs:
         HISTORY: ${{ steps.meta.outputs.history }}
         REPORT_URL: ${{ inputs.publish == 'true' && steps.meta.outputs.fork != 'true' && steps.meta.outputs.report-url || '' }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.anthropic-federation-rule-id }}
+        ANTHROPIC_ORGANIZATION_ID: ${{ inputs.anthropic-organization-id }}
+        ANTHROPIC_WORKSPACE_ID: ${{ inputs.anthropic-workspace-id }}
+        ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.anthropic-service-account-id }}
+        OIDC_AUDIENCE: ${{ inputs.anthropic-oidc-audience }}
         OPENAI_API_KEY: ${{ inputs.openai-api-key }}
         SPECTRA_AI_PROVIDER: ${{ inputs.ai-provider }}
         SPECTRA_AI_MODEL: ${{ inputs.ai-model }}
@@ -166,6 +196,25 @@ runs:
         SPECTRA_AI_MAX_CLUSTERS: ${{ inputs.ai-max-groups }}
         SPECTRA_REDACT: ${{ inputs.redact == 'false' && 'off' || '' }}
       run: |
+        # Keyless Anthropic auth: fetch a GitHub OIDC token right before generating (it expires in
+        # about 5 minutes); the SDK exchanges it for a short-lived Anthropic access token.
+        if [ -n "$ANTHROPIC_FEDERATION_RULE_ID" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::warning::Spectra: anthropic-federation-rule-id is set but this job cannot request an OIDC token. Add 'permissions: id-token: write' (fork pull requests never get one). AI hints are off for this run."
+            unset ANTHROPIC_FEDERATION_RULE_ID ANTHROPIC_ORGANIZATION_ID
+          else
+            export ANTHROPIC_IDENTITY_TOKEN_FILE="$RUNNER_TEMP/spectra-oidc-token"
+            trap 'rm -f "$ANTHROPIC_IDENTITY_TOKEN_FILE"' EXIT
+            aud=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$OIDC_AUDIENCE")
+            if curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$aud" \
+                | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s).value;if(!v)process.exit(1);console.log("::add-mask::"+v);require("fs").writeFileSync(process.argv[1],v,{mode:0o600})})' "$ANTHROPIC_IDENTITY_TOKEN_FILE"; then
+              echo "Spectra: using Anthropic Workload Identity Federation (rule $ANTHROPIC_FEDERATION_RULE_ID)"
+            else
+              echo "::warning::Spectra: could not fetch a GitHub OIDC token; AI hints are off for this run."
+              unset ANTHROPIC_FEDERATION_RULE_ID ANTHROPIC_ORGANIZATION_ID ANTHROPIC_IDENTITY_TOKEN_FILE
+            fi
+          fi
+        fi
         args=(generate -o "$REPORT_DIR" --history "$HISTORY" --history-out "$REPORT_DIR/history.json")
         found=0
         for d in $RESULTS_DIR; do if [ -f "$d/run.json" ]; then args+=(-r "$d"); found=1; else echo "::warning::Spectra: $d/run.json not found"; fi; done

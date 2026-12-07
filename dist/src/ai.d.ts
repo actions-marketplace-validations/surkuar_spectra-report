@@ -1,22 +1,22 @@
-/**
- * AI failure explanation: one call per failure group, cached by signature.
- * Providers: Anthropic Messages API (default) or any OpenAI-compatible Chat Completions API.
- * Uses global fetch — no SDK dependency.
- */
 import type { AiInsight, Cluster, TestCase } from './types.js';
 export type AiProvider = 'anthropic' | 'openai';
 export interface AiOptions {
     provider: AiProvider;
+    /** Empty for Anthropic means: let the SDK resolve a token, federation or a profile. */
     apiKey: string;
     model: string;
     baseUrl?: string;
     maxClusters: number;
     maxChars: number;
     timeoutMs: number;
+    /** Retries per call on 429, 5xx and connection errors (Anthropic, via the SDK). Default: SDK's. */
+    maxRetries?: number;
     extraRedactions?: RegExp[];
     /** Tell the model about the run's other failure groups (default on; SPECTRA_AI_RUN_CONTEXT=off disables). */
     runContext?: boolean;
 }
+/** Which Anthropic credential the environment offers besides an API key, if any. */
+export declare function anthropicKeylessCredential(env: NodeJS.ProcessEnv): 'auth-token' | 'federation' | 'profile' | undefined;
 export declare const DEFAULT_MODELS: Record<AiProvider, string>;
 /**
  * Reads AI settings from the environment. Empty values count as unset: the GitHub Action
@@ -33,6 +33,7 @@ export declare const SYSTEM_PROMPT = "You are a senior test automation engineer 
 export declare function buildRunContext(cluster: Cluster, clusters: Cluster[], testsById: Map<string, TestCase>): string;
 export declare function buildPrompt(cluster: Cluster, tests: TestCase[], maxChars: number, extra?: RegExp[], runContext?: string): string;
 export declare function parseInsight(text: string, model?: string): AiInsight;
+/** Injectable fetch, for tests and proxies. Headers arrive as a plain object with lower-case names. */
 export type FetchLike = (url: string, init: {
     method: string;
     headers: Record<string, string>;

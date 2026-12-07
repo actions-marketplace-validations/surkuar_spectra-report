@@ -160,7 +160,7 @@ In the Action: `results-dir: "spectra-results-1 spectra-results-2"`.
 
 ## AI hints
 
-AI is **off unless a key is set**. When it is on, Spectra:
+AI is **off unless a credential is set**: an API key, or for Anthropic a keyless credential (see [Anthropic without an API key](#anthropic-without-an-api-key)). When it is on, Spectra:
 
 1. groups failures deterministically (no AI) by a normalized error signature: numbers, ids and long strings are masked, and the locator is kept;
 2. sends **one** prompt per *new* group, with the signature, up to 3 example errors, code snippets and step titles, plus a short **run context**: the run's 5 largest other groups (signature and one evidence line each), so a group whose cause shows up in another group's error (an SDK change, a build break, a blocking toast) can be linked to it;
@@ -172,6 +172,8 @@ AI is **off unless a key is set**. When it is on, Spectra:
 | Env var / Action input | Default | Purpose |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` / `anthropic-api-key` | none | Enables Anthropic |
+| `ANTHROPIC_AUTH_TOKEN` | none | Enables Anthropic with an OAuth access token instead of a key |
+| `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` / `anthropic-federation-rule-id`, `anthropic-organization-id` | none | Enables Anthropic with Workload Identity Federation (no stored key) |
 | `OPENAI_API_KEY` / `openai-api-key` | none | Enables OpenAI or a compatible API |
 | `SPECTRA_AI_PROVIDER` / `ai-provider` | auto | `anthropic` or `openai` |
 | `SPECTRA_AI_MODEL` / `ai-model` | `claude-haiku-5-5` / `gpt-4.1-mini` | Any model your key can use |
@@ -183,6 +185,35 @@ AI is **off unless a key is set**. When it is on, Spectra:
 | `SPECTRA_AI=off` | none | Force off |
 
 AI text is always labelled as a hint with a confidence score. Treat it as a starting point, not a diagnosis.
+
+### Anthropic without an API key
+
+Anthropic calls go through the official SDK, so Spectra accepts any credential the SDK does. An API key, when set, always wins. Without one, Spectra uses, in this order: `ANTHROPIC_AUTH_TOKEN`, then Workload Identity Federation or an `ant auth login` profile.
+
+**In GitHub Actions, with no stored key (Workload Identity Federation).** GitHub issues a short-lived OIDC token for the job; Anthropic exchanges it for a short-lived access token. Nothing long-lived is kept in GitHub.
+
+1. In the Claude Console, once: create a service account, register the issuer `https://token.actions.githubusercontent.com`, and create a federation rule that matches your repository and branch (for example `repo:your-org/your-repo:ref:refs/heads/main`) and targets that service account. A rule that matches `repo:your-org/*` without a ref also matches fork pull requests. See [Workload Identity Federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation).
+2. In the workflow:
+
+```yaml
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write          # lets the job request an OIDC token
+
+# ...
+      - name: Spectra Report
+        if: always()
+        uses: surkuar/spectra-report@v0
+        with:
+          anthropic-federation-rule-id: fdrl_...          # not secrets
+          anthropic-organization-id: 00000000-0000-0000-0000-000000000000
+          # anthropic-workspace-id: wrkspc_...            # if the rule covers several workspaces
+```
+
+The Action fetches the OIDC token (audience `https://api.anthropic.com`, see `anthropic-oidc-audience`) right before generating the report, masks it in the log and deletes it after. Pull requests from forks cannot request an OIDC token, so they get no AI hints, as with secrets.
+
+**On your machine.** Run `ant auth login` once, then `SPECTRA_AI_PROVIDER=anthropic npx spectra generate`. The SDK uses your signed-in profile, so no key is written anywhere.
 
 ---
 
