@@ -145,14 +145,21 @@ Per failure group (34 scored groups; the most common verdict across its runs, ti
 
 Done: PRs #34 to #37 merged; exact AI cost measured (101 calls, 24 runs, $0.039); all 101 hints scored once; finding 8 built.
 
-1. **Re-measure run context with the merged build.** Same 4 runs as the experiment (47819428091, 47829307949, 47760495553, 47842364042), 3 samples per prompt to measure the noise. Check that the shipped version matches the prototype (wrong 16 → 3) and that the evidence line fixes the Firefox toast misattribution. Run from `el/` with the key set in the terminal session only:
-   ```bash
-   # PowerShell: $env:ANTHROPIC_API_KEY = "..."   (never paste the key into chat or a file)
-   for id in 47819428091 47829307949 47760495553 47842364042; do
-     for n in 1 2 3; do node bin/hint.mjs runs/$id/spectra-results/run.json --call > runs/$id/hints-ctx-merged-$n.txt; done
-   done
+1. **Re-measure run context with the merged build.** Same 4 runs as the experiment (47819428091, 47829307949, 47760495553, 47842364042), 3 samples per prompt to measure the noise. Check that the shipped version matches the prototype (wrong 16 → 3) and that the evidence line fixes the Firefox toast misattribution. Run from `el/` with the key set in the terminal session only (PowerShell; about 105 calls, about $0.05):
+   ```powershell
+   npm install   # picks up the current build of this repo (needs buildRunContext from PR #37)
+   $s = Read-Host "Anthropic API key" -AsSecureString
+   $env:ANTHROPIC_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
+   foreach ($id in 47819428091, 47829307949, 47760495553, 47842364042) {
+     foreach ($n in 1..3) {
+       node bin/hint.mjs "runs/$id/spectra-results/run.json" --spectra-context --call --usage usage-ctx-merged.jsonl |
+         Out-File -Encoding utf8 "runs/$id/hints-ctx-merged-$n.txt"
+       if ($LASTEXITCODE -ne 0) { Write-Host "Stopped at run $id, sample $n"; break }
+     }
+   }
+   Remove-Item Env:ANTHROPIC_API_KEY
    ```
-   `hint.mjs` builds Spectra's exact prompts with the installed build, so reinstall this repo from `main` first.
+   `--spectra-context` uses Spectra's own `buildRunContext`, so it tests the shipped version; `--run-context` is the earlier prototype.
 2. **Second scorer.** A person re-scores the 65 scored hints blind and reports agreement with [`hint-scores.json`](hint-scores.json).
 3. **Measure triage time.** Pick 10 groups that have a known fix. For each, time (a) the raw Playwright HTML report from the run, then (b) the Spectra report, measuring how long it takes to name the cause. Counterbalance the order across people. Report the median for each and the paired difference.
 4. **Next product changes**, each tested the same way as finding 8: finding 9 (PR title and changed files in the prompt), finding 10 (no "regenerate the baseline" without checking the diff), finding 3 (shared AI cache), finding 4 (record `usage` in the report).
@@ -190,7 +197,7 @@ Artifacts expire within about 10 days on this repo, so recent runs are the only 
 | `collect.log.txt` | Replay log, including runs whose download failed |
 | `scripts/replay.sh`, `collect.sh` | Download blobs → merge-reports → spectra generate |
 | `scripts/metrics.mjs` | Before/after grouping, AI calls, cache scenarios, token and cost estimates; with `usage.jsonl`, measured tokens and cost next to the estimate |
-| `scripts/hint.mjs` | Spectra's exact AI prompts; `--call` sends them and logs usage |
+| `scripts/hint.mjs` | Spectra's exact AI prompts; `--call` sends them and logs usage; `--spectra-context` adds Spectra's run context |
 | `hint-scores.json` | Per-hint accuracy scores with rubric, ground truth and evidence for each failure group |
 | `scripts/extract-hints.mjs` | Collects all `hints.txt` outputs into one JSON file keyed by failure signature (prompts included, so keep it out of the repo) |
 | `scripts/score-hints.mjs` | Joins the scores with the hints, checks every hint is scored once, prints the accuracy table |

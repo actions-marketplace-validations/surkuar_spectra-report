@@ -1,14 +1,15 @@
-// usage: node hint.mjs <run.json> [--include-flaky] [--title <substr>] [--run-context] [--usage <file>] [--call]
-// --run-context: experiment for finding 8; appends the run's other failure groups to each prompt.
+// usage: node hint.mjs <run.json> [--include-flaky] [--title <substr>] [--run-context | --spectra-context] [--usage <file>] [--call]
+// --run-context: the original prototype for finding 8; appends the run's other groups (signatures only) to each prompt.
+// --spectra-context: the run context as shipped in Spectra (PR #37, buildRunContext), with each group's evidence line.
 // Builds Spectra's exact AI prompts; with --call, sends them to Anthropic and records token usage.
 import { readFileSync, appendFileSync } from 'node:fs';
-import { clusterFailures, buildPrompt, redactTest } from 'spectra-report';
+import { clusterFailures, buildPrompt, buildRunContext, redactTest } from 'spectra-report';
 import { SYSTEM_PROMPT, DEFAULT_MODELS } from '../node_modules/spectra-report/dist/src/ai.js';
 const a = process.argv.slice(2), run = JSON.parse(readFileSync(a[0], 'utf8'));
 const flaky = a.includes('--include-flaky'), call = a.includes('--call');
 const ti = a.indexOf('--title'), only = ti > 0 ? a[ti + 1] : null;
 const ui = a.indexOf('--usage'), usageFile = ui > 0 ? a[ui + 1] : 'usage.jsonl';
-const withContext = a.includes('--run-context');
+const withContext = a.includes('--run-context'), spectraContext = a.includes('--spectra-context');
 let tests = run.tests; tests.forEach((t) => redactTest(t)); if (a.includes("--prefer-specific")) for (const t of tests) for (const x of t.attempts) if (x.errors.length > 1 && /^Test timeout of \d+ms exceeded\.?$/.test(x.errors[0].message.trim())) x.errors.push(x.errors.shift());
 if (flaky) tests = tests.map((t) => t.status === 'flaky'
   ? { ...t, status: 'failed', attempts: t.attempts.filter((x) => x.status !== 'passed') } : t);
@@ -28,7 +29,7 @@ function runContext(c) {
     "Groups in one run can share a root cause, such as a dependency, build or environment change. If another group's error likely explains this one, say so. If not, ignore this context.";
 }
 for (const c of clusters.slice(0, 10)) {
-  const prompt = buildPrompt(c, c.testIds.map((i) => byId.get(i)), 6000) + (withContext ? runContext(c) : '');
+  const prompt = buildPrompt(c, c.testIds.map((i) => byId.get(i)), 6000, [], spectraContext ? buildRunContext(c, clusters, byId) : '') + (withContext ? runContext(c) : '');
   console.log(`\n### group ${c.id} (${c.testIds.length} tests): ${c.title}\n--- prompt (${prompt.length} chars) ---\n${prompt}`);
   if (!call) continue;
   const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST',
@@ -37,5 +38,5 @@ for (const c of clusters.slice(0, 10)) {
   const j = await r.json();
   if (!r.ok) { console.error(`Anthropic API ${r.status}: ${j.error?.message ?? JSON.stringify(j)}`); process.exit(2); }
   console.log('--- response ---\n' + ((j.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('') || JSON.stringify(j)) + `\nusage: ${JSON.stringify(j.usage)}`);
-  appendFileSync(usageFile, JSON.stringify({ run: a[0], cluster: c.id, model, maxTokens: 1500, runContext: withContext, usage: j.usage }) + '\n');
+  appendFileSync(usageFile, JSON.stringify({ run: a[0], cluster: c.id, model, maxTokens: 1500, runContext: spectraContext ? 'spectra' : withContext, usage: j.usage }) + '\n');
 }
