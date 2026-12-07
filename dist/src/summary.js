@@ -1,4 +1,5 @@
 import { formatDuration, passRate, truncate } from './util.js';
+import { failureGroups } from './cluster.js';
 export const COMMENT_MARKER = '<!-- spectra-report -->';
 function esc(s) {
     return s.replace(/\|/g, '\\|').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r?\n/g, ' ');
@@ -45,11 +46,14 @@ export function renderSummary(report, opts = {}) {
             lines.push(`- …and ${known.length - max} more`);
         lines.push('');
     }
-    if (report.clusters.length) {
-        lines.push(`### Failure groups (${report.clusters.length})`, '');
-        for (const c of report.clusters.slice(0, 5)) {
+    const groups = failureGroups(report.clusters);
+    if (groups.length) {
+        lines.push(`### Failure groups (${groups.length})`, '');
+        for (const c of groups.slice(0, 5)) {
             const badge = c.ai ? ` · ${c.ai.category} · ${Math.round(c.ai.confidence * 100)}% confidence` : '';
-            lines.push(`<details><summary><b>${esc(truncate(c.title, 110))}</b>: ${c.testIds.length} test${c.testIds.length === 1 ? '' : 's'}${badge}</summary>`, '');
+            const n = c.failed ?? c.testIds.length;
+            const alsoFlaky = c.flaky ? ` (+${c.flaky} flaky)` : '';
+            lines.push(`<details><summary><b>${esc(truncate(c.title, 110))}</b>: ${n} failed test${n === 1 ? '' : 's'}${alsoFlaky}${badge}</summary>`, '');
             if (c.ai) {
                 lines.push(`**AI hint:** ${esc(c.ai.summary)}`, '');
                 lines.push(`**Likely cause:** ${esc(c.ai.likelyCause)}`, '');
@@ -63,7 +67,17 @@ export function renderSummary(report, opts = {}) {
     const flaky = report.tests.filter((t) => t.status === 'flaky');
     if (flaky.length) {
         lines.push(`### 🔁 Flaky (${flaky.length}): passed on retry`, '');
-        lines.push(flaky.slice(0, max).map((t) => `- ${testName(t)} (flake rate ${Math.round((t.flakeRate ?? 0) * 100)}%)`).join('\n'), '');
+        lines.push(flaky
+            .slice(0, max)
+            .map((t) => {
+            const c = report.clusters.find((x) => x.id === t.clusterId);
+            const cause = c?.ai?.summary ?? c?.title;
+            return `- ${testName(t)} (flake rate ${Math.round((t.flakeRate ?? 0) * 100)}%)${cause ? `: ${esc(truncate(cause, 120))}` : ''}`;
+        })
+            .join('\n'));
+        if (flaky.length > max)
+            lines.push(`- …and ${flaky.length - max} more`);
+        lines.push('');
     }
     if (!failed.length && !flaky.length)
         lines.push('All tests passed. 🎉', '');

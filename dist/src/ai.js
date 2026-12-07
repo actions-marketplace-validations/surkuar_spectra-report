@@ -1,4 +1,4 @@
-import { primaryError } from './cluster.js';
+import { primaryAttempt } from './cluster.js';
 import { redact } from './redact.js';
 import { truncate } from './util.js';
 export const DEFAULT_MODELS = {
@@ -65,17 +65,23 @@ Reply with ONLY a JSON object, no markdown, with exactly these keys:
 export function buildPrompt(cluster, tests, maxChars, extra = []) {
     const parts = [];
     parts.push(`Error signature: ${cluster.signature}`);
-    parts.push(`Tests affected: ${cluster.testIds.length} (${cluster.newFailures} new since the previous run)`);
+    const flaky = cluster.flaky ?? 0;
+    parts.push(`Tests affected: ${cluster.testIds.length} (${cluster.newFailures} new since the previous run` +
+        (flaky ? `; ${flaky} passed on retry, so the failure is intermittent` : '') +
+        ')');
     const list = tests.slice(0, 10).map((t) => `- ${[t.project, t.file, ...t.titlePath].filter(Boolean).join(' > ')}`);
     parts.push(`Affected tests:\n${list.join('\n')}${tests.length > 10 ? `\n- ...and ${tests.length - 10} more` : ''}`);
     for (const [i, t] of tests.slice(0, 3).entries()) {
-        const err = primaryError(t);
-        const lastAttempt = t.attempts[t.attempts.length - 1];
-        const failedSteps = lastAttempt ? flattenSteps(lastAttempt.steps).filter((s) => s.error).map((s) => s.title) : [];
-        const recentSteps = lastAttempt ? flattenSteps(lastAttempt.steps).slice(-8).map((s) => s.title) : [];
+        // Steps come from the attempt the error belongs to: for a flaky test the last attempt passed.
+        const primary = primaryAttempt(t);
+        const err = primary?.error;
+        const attempt = primary?.attempt ?? t.attempts[t.attempts.length - 1];
+        const failedSteps = attempt ? flattenSteps(attempt.steps).filter((s) => s.error).map((s) => s.title) : [];
+        const recentSteps = attempt ? flattenSteps(attempt.steps).slice(-8).map((s) => s.title) : [];
         parts.push([
             `Example ${i + 1}: ${t.titlePath.join(' > ')}`,
-            `Retries: ${t.attempts.length - 1}. History (oldest first): ${(t.history ?? []).slice(-10).map((h) => h.status).join(', ') || 'none'}`,
+            `Status: ${t.status === 'flaky' ? 'flaky (failed, then passed on retry)' : t.status}. ` +
+                `Retries: ${t.attempts.length - 1}. History (oldest first): ${(t.history ?? []).slice(-10).map((h) => h.status).join(', ') || 'none'}`,
             err ? `Error:\n${truncate(err.message, 1500)}` : '',
             err?.snippet ? `Code snippet:\n${truncate(err.snippet, 1200)}` : '',
             failedSteps.length ? `Failed steps: ${failedSteps.join(' | ')}` : '',

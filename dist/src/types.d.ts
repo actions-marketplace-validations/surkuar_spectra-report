@@ -106,6 +106,10 @@ export interface Cluster {
     signature: string;
     title: string;
     testIds: string[];
+    /** Tests in the group that failed. Optional only for reports written before 0.3. */
+    failed?: number;
+    /** Tests in the group that passed on retry. */
+    flaky?: number;
     newFailures: number;
     sampleError: string;
     ai?: AiInsight;
