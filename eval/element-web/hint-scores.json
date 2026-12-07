@@ -313,6 +313,255 @@
         "Control run: the 2 unrelated flaky groups were not attributed to another group; the banner heading hint now leads with the module not loading.",
         "One sample per prompt; the model is not deterministic, so small differences are noise. Scored by the same single reviewer."
       ]
+    },
+    {
+      "name": "finding 8: run context as shipped (PR #37), 3 samples",
+      "date": "2026-12-07",
+      "change": "scripts/hint.mjs --spectra-context: Spectra's own buildRunContext (5 largest other groups, each with its most specific evidence line) passed to buildPrompt.",
+      "runs": [
+        "47819428091",
+        "47829307949",
+        "47760495553",
+        "47842364042"
+      ],
+      "calls": 105,
+      "cost": {
+        "total": 0.04879,
+        "perCall": 0.00046,
+        "inputTokensPerCall": 1791,
+        "outputTokensPerCall": 571,
+        "repliesAtMaxTokens": 0
+      },
+      "scores": {
+        "c-eac5f9a787/47819428091": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-054e78752d/47819428091": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-4d7ba7ee6f/47819428091": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-7f59a0e71b/47819428091": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-557ce90c23/47819428091": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-51f0845fbf/47819428091": [
+          "partial",
+          "right",
+          "right"
+        ],
+        "c-1fb8eda973/47819428091": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-6453ad052c/47819428091": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-cc6034fe35/47819428091": [
+          "partial",
+          "partial",
+          "partial"
+        ],
+        "c-5c63cc7394/47819428091": [
+          "partial",
+          "partial",
+          "partial"
+        ],
+        "c-eac5f9a787/47829307949": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-054e78752d/47829307949": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-4d7ba7ee6f/47829307949": [
+          "right",
+          "partial",
+          "right"
+        ],
+        "c-7f59a0e71b/47829307949": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-557ce90c23/47829307949": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-51f0845fbf/47829307949": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-1fb8eda973/47829307949": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-6453ad052c/47829307949": [
+          "partial",
+          "right",
+          "right"
+        ],
+        "c-4cb446a942/47829307949": [
+          "wrong",
+          "partial",
+          "right"
+        ],
+        "c-5c63cc7394/47829307949": [
+          "partial",
+          "partial",
+          "partial"
+        ],
+        "c-c995db1f8b/47760495553": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-8d751341db/47760495553": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-0237b96193/47760495553": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-78c97d3cd8/47760495553": [
+          "unverifiable",
+          "unverifiable",
+          "unverifiable"
+        ],
+        "c-761d362fa6/47760495553": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-8b3e0afc67/47760495553": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-47fb964926/47760495553": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-0f26288077/47760495553": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-3d7d4d617b/47760495553": [
+          "right",
+          "right",
+          "right"
+        ],
+        "c-6fb50b3bfb/47760495553": [
+          "unverifiable",
+          "unverifiable",
+          "unverifiable"
+        ],
+        "c-28a0748ebb/47842364042": [
+          "right",
+          "partial",
+          "right"
+        ],
+        "c-95a5c2c381/47842364042": [
+          "wrong",
+          "wrong",
+          "wrong"
+        ],
+        "c-f47961a18a/47842364042": [
+          "right",
+          "partial",
+          "right"
+        ],
+        "c-7ccb38e59b/47842364042": [
+          "unverifiable",
+          "unverifiable",
+          "unverifiable"
+        ],
+        "c-f4c806169e/47842364042": [
+          "unverifiable",
+          "unverifiable",
+          "unverifiable"
+        ]
+      },
+      "summary": {
+        "scoredPerSample": 31,
+        "samples": [
+          {
+            "right": 24,
+            "partial": 5,
+            "wrong": 2
+          },
+          {
+            "right": 23,
+            "partial": 7,
+            "wrong": 1
+          },
+          {
+            "right": 27,
+            "partial": 3,
+            "wrong": 1
+          }
+        ],
+        "all3": {
+          "right": 74,
+          "partial": 15,
+          "wrong": 4
+        },
+        "vNextSmallerGroupsPerSample": [
+          {
+            "right": 12,
+            "partial": 5,
+            "wrong": 1
+          },
+          {
+            "right": 13,
+            "partial": 5,
+            "wrong": 0
+          },
+          {
+            "right": 15,
+            "partial": 3,
+            "wrong": 0
+          }
+        ],
+        "nightlyClickAndToastGroups": {
+          "right": 24,
+          "partial": 0,
+          "wrong": 0
+        }
+      },
+      "notes": [
+        "Same rubric and ground truth as the first experiment; same single reviewer (Claude), who knew the prototype result, so a blind second scorer should check these.",
+        "Nightly: every scored hint in all 3 samples names the Failed to load service worker toast (prototype: 1 of 8). Scored right because the toast is the confirmed mechanism; why the dismiss handler does not clear it is still unknown.",
+        "vNext: soft-logout (c-5c63cc7394) stays partial in every sample; one sample says the MemoryCryptoStore group is unrelated. force_verification (c-cc6034fe35, c-4cb446a942) mostly leads with the verification gate.",
+        "Control run: the 2 unrelated flaky groups were not attributed to another group in any sample. The banner copy-text group stays wrong in all 3 samples (needs change-set context, finding 9)."
+      ]
     }
   ]
 }

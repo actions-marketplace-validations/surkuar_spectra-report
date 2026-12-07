@@ -126,6 +126,25 @@ Per failure group (34 scored groups; the most common verdict across its runs, ti
 - **Cost:** about +320 input tokens per call: $0.0151 → $0.0171 for these 35 calls (+13%).
 - **Caveats:** one sample per prompt, and the model isn't deterministic. The scores come from the same single reviewer. Only 2 control groups test for false attribution. Per-hint scores: `experiments` in [`hint-scores.json`](hint-scores.json). Raw output: `el/runs/<run>/hints-ctx.txt` and `el/usage-ctx.jsonl`.
 
+### Re-run: run context as shipped (PR #37), 3 samples
+
+**Change.** Same 4 runs, now with Spectra's own `buildRunContext` (`scripts/hint.mjs --spectra-context`). Unlike the prototype, each other group in the context carries its most specific evidence line, for example the `Failed to load service worker … intercepts pointer events` line from the nightly's call log. 3 samples per prompt, 105 calls.
+
+| Same 31 scored hints | Right | Partial | Wrong |
+|---|---|---|---|
+| Without run context (1 sample) | 3 | 12 | 16 |
+| Prototype run context (1 sample) | 17 | 11 | 3 |
+| **Shipped run context**, samples 1 / 2 / 3 | **24 / 23 / 27** | 5 / 7 / 3 | **2 / 1 / 1** |
+| of which the 18 smaller groups in the SDK runs | 12 / 13 / 15 | 5 / 5 / 3 | 1 / 0 / 0 |
+| of which the 8 scored Firefox nightly groups | 8 / 8 / 8 | 0 | 0 |
+
+- **Firefox nightly: fixed.** Every scored hint in all 3 samples names the "Failed to load service worker" toast (prototype: 1 of 8). This is the evidence line at work. They are scored right because the toast is the confirmed mechanism; why Element's dismiss handler does not clear it is still unknown.
+- **SDK runs:** as good as or better than the prototype in every sample. Remaining misses: soft logout stays partial (it blames reload persistence, and one sample calls the SDK group unrelated), and the force_verification groups usually lead with the verification gate.
+- **Control run:** the 2 unrelated flaky groups were not pinned on another group in any sample. The banner copy-text hint stays wrong in all 3: run context cannot help when the cause is a dependency bump in the change set (finding 9).
+- **Noise:** across samples, right ranges 23 to 27 of 31 and wrong 1 to 2, so the gain over the prototype is larger than the sample-to-sample spread.
+- **Cost:** 1,791 input + 571 output tokens per call, $0.00046 per call, $0.049 for all 105. No reply reached `max_tokens` (1500).
+- **Caveats:** same single reviewer (Claude), who knew the prototype result when scoring. Have the second scorer check these too. Per-hint scores: the second entry in `experiments` in [`hint-scores.json`](hint-scores.json). Raw output: `el/runs/<run>/hints-ctx-merged-<n>.txt` and `el/usage-ctx-merged.jsonl`.
+
 ## Product findings
 
 | # | Finding | Status |
@@ -137,33 +156,20 @@ Per failure group (34 scored groups; the most common verdict across its runs, ti
 | 5 | When one UI change breaks many screenshots, they split by locator. On run 47873741609, 8 `toHaveScreenshot` failures from one PR became 5 groups. | Open: consider grouping screenshot diffs by snapshot name or by run |
 | 6 | Mass failures: with `ai-max-groups` = 10, runs with 73 or 12 groups leave most groups without a hint. The ranking (by failed tests) still sends the largest groups first. | By design. Note it in the write-up. |
 | 7 | Thinking tokens count against `max_tokens`. Haiku 5.5 used up to 543 thinking tokens per hint and thought on 83 of 101 calls. At Spectra's `max_tokens: 700`, 6 of 101 replies (6%) would stop mid-JSON (`stop_reason: max_tokens`): 1 did in the first batch, and 5 more in the second batch used 700 to 799 tokens under the raised limit. Those groups would get no hint, and the only error was a JSON parse failure. | Fixed in PR [#36](https://github.com/surkuar/spectra-report/pull/36): limit 1500 (no reply reached it), and a cut-off reply now reports `AI reply was cut off at max_tokens (1500)`. |
-| 8 | Each group is explained alone. When one large group has the real cause (an SDK removal, a blocking toast), the smaller groups from the same run get guessed causes: 14 of 18 hints wrong in the vNext runs. | Fixed in PR [#37](https://github.com/surkuar/spectra-report/pull/37), on by default: the prompt carries the run's other groups with each one's most specific evidence line. The prototype scored wrong 16 → 3 and right 3 → 17 on 31 hints, for +13% cost. The merged version is not re-measured yet (next step 2). |
+| 8 | Each group is explained alone. When one large group has the real cause (an SDK removal, a blocking toast), the smaller groups from the same run get guessed causes: 14 of 18 hints wrong in the vNext runs. | Fixed in PR [#37](https://github.com/surkuar/spectra-report/pull/37), on by default: the prompt carries the run's other groups with each one's most specific evidence line. The prototype scored wrong 16 → 3 and right 3 → 17 on 31 hints, for +13% cost. Re-measured on the merged build with 3 samples: right 23 to 27 and wrong 1 to 2 of 31, and the Firefox toast misattribution is fixed (see "Re-run: run context as shipped"). |
 | 9 | The prompt has no change-set context (PR title, changed files, dependency updates). Failures caused by the change under test, such as a Renovate bump or a UI change, are blamed on copy, timing or the environment. | Open: proposal. Pass the PR title and the list of changed files when available (`GITHUB_*` env, `git diff --name-only`). |
 | 10 | Screenshot diffs reach the model as pixel counts only. Hints default to "rendering noise, mask or regenerate the baseline", which would hide a real regression (PR #36198's 6-pixel diff). | Open: proposal. Tell the model the diff region and whether the PR touched related CSS or components, or tell it not to recommend regenerating a baseline without checking the diff. |
 
 ## Next steps (in order)
 
-Done: PRs #34 to #37 merged; exact AI cost measured (101 calls, 24 runs, $0.039); all 101 hints scored once; finding 8 built.
+Done: PRs #34 to #37 merged; exact AI cost measured (101 calls, 24 runs, $0.039); all 101 hints scored once; finding 8 built and re-measured on the merged build (105 calls, 3 samples; see "Re-run: run context as shipped").
 
-1. **Re-measure run context with the merged build.** Same 4 runs as the experiment (47819428091, 47829307949, 47760495553, 47842364042), 3 samples per prompt to measure the noise. Check that the shipped version matches the prototype (wrong 16 → 3) and that the evidence line fixes the Firefox toast misattribution. Run from `el/` with the key set in the terminal session only (PowerShell; about 105 calls, about $0.05):
-   ```powershell
-   npm install   # picks up the current build of this repo (needs buildRunContext from PR #37)
-   $s = Read-Host "Anthropic API key" -AsSecureString
-   $env:ANTHROPIC_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
-   foreach ($id in 47819428091, 47829307949, 47760495553, 47842364042) {
-     foreach ($n in 1..3) {
-       node bin/hint.mjs "runs/$id/spectra-results/run.json" --spectra-context --call --usage usage-ctx-merged.jsonl |
-         Out-File -Encoding utf8 "runs/$id/hints-ctx-merged-$n.txt"
-       if ($LASTEXITCODE -ne 0) { Write-Host "Stopped at run $id, sample $n"; break }
-     }
-   }
-   Remove-Item Env:ANTHROPIC_API_KEY
-   ```
-   `--spectra-context` uses Spectra's own `buildRunContext`, so it tests the shipped version; `--run-context` is the earlier prototype.
-2. **Second scorer.** A person re-scores the 65 scored hints blind and reports agreement with [`hint-scores.json`](hint-scores.json).
-3. **Measure triage time.** Pick 10 groups that have a known fix. For each, time (a) the raw Playwright HTML report from the run, then (b) the Spectra report, measuring how long it takes to name the cause. Counterbalance the order across people. Report the median for each and the paired difference.
-4. **Next product changes**, each tested the same way as finding 8: finding 9 (PR title and changed files in the prompt), finding 10 (no "regenerate the baseline" without checking the diff), finding 3 (shared AI cache), finding 4 (record `usage` in the report).
-5. **Later:** re-check the 36 unverifiable hints as Element closes those flaky issues (`gh issue list -R element-hq/element-web --label Z-Flaky-Test --state closed`).
+To repeat the re-run: from `el/`, run `npm install`, set `ANTHROPIC_API_KEY` in the terminal session only, then `node bin/hint.mjs runs/<id>/spectra-results/run.json --spectra-context --call --usage usage-ctx-merged.jsonl` for each run and sample.
+
+1. **Second scorer.** A person re-scores, blind, the 65 scored hints and the 93 scored hints from the re-run, and reports agreement with [`hint-scores.json`](hint-scores.json).
+2. **Measure triage time.** Pick 10 groups that have a known fix. For each, time (a) the raw Playwright HTML report from the run, then (b) the Spectra report, measuring how long it takes to name the cause. Counterbalance the order across people. Report the median for each and the paired difference.
+3. **Next product changes**, each tested the same way as finding 8: finding 9 (PR title and changed files in the prompt), finding 10 (no "regenerate the baseline" without checking the diff), finding 3 (shared AI cache), finding 4 (record `usage` in the report).
+4. **Later:** re-check the 36 unverifiable hints as Element closes those flaky issues (`gh issue list -R element-hq/element-web --label Z-Flaky-Test --state closed`).
 
 ## Rebuild or extend the data
 
