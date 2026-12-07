@@ -7,7 +7,7 @@ import { clusterFailures, errorSignature, extractLocator, normalizeLine } from '
 import { flakeRate, annotateWithHistory, emptyHistory, nextHistory } from '../src/history.js';
 import { redact, redactTest } from '../src/redact.js';
 import { importJUnit, parseXml } from '../src/importers/junit.js';
-import { aiOptionsFromEnv, buildPrompt, explainClusters, parseInsight, type AiOptions, type FetchLike } from '../src/ai.js';
+import { aiOptionsFromEnv, buildPrompt, callModel, explainClusters, MAX_OUTPUT_TOKENS, parseInsight, type AiOptions, type FetchLike } from '../src/ai.js';
 import { renderSummary, COMMENT_MARKER } from '../src/summary.js';
 import { generate, safeJson } from '../src/generate.js';
 import type { HistoryEntry, RawRun, Status, TestCase } from '../src/types.js';
@@ -157,6 +157,7 @@ test('explainClusters calls once per group, caches, caps calls and never throws'
   assert.equal(calls[0].url, 'https://api.anthropic.com/v1/messages');
   assert.equal(calls[0].headers['x-api-key'], 'k');
   assert.equal(calls[0].body.model, 'test-model');
+  assert.equal(calls[0].body.max_tokens, MAX_OUTPUT_TOKENS);
   assert.equal(clusters[0].ai?.category, 'timing');
   assert.match(clusters[1].aiError ?? '', /529/);
   assert.equal(clusters[2].ai, undefined);
@@ -167,6 +168,21 @@ test('explainClusters calls once per group, caches, caps calls and never throws'
   assert.equal(r2.cacheHits, 1);
   assert.equal(calls.length, 0);
   assert.equal(clusters[0].ai?.cached, true);
+});
+
+test('callModel reports a reply cut off at max_tokens instead of a JSON parse error', async () => {
+  const cutOff = (body: object): FetchLike => async () => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  await assert.rejects(
+    callModel('p', aiOpts, cutOff({ stop_reason: 'max_tokens', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '{"summary": "cut' }] })),
+    /cut off at max_tokens \(1500\)/,
+  );
+  await assert.rejects(
+    callModel('p', { ...aiOpts, provider: 'openai' }, cutOff({ choices: [{ finish_reason: 'length', message: { content: '{"summary": "cut' } }] })),
+    /cut off at max_tokens/,
+  );
+  // thinking blocks are skipped; only the text is returned
+  const ok = await callModel('p', aiOpts, cutOff({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'T' }] }));
+  assert.equal(ok, 'T');
 });
 
 // The env action.yml produces when only an API key input is set: every other input is ''.
