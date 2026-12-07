@@ -1,6 +1,7 @@
 # Spectra Report
 
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-Spectra%20Playwright%20Report-7c3aed?logo=github)](https://github.com/marketplace/actions/spectra-playwright-report)
+[![npm](https://img.shields.io/npm/v/spectra-report?logo=npm)](https://www.npmjs.com/package/spectra-report)
 [![CI](https://github.com/surkuar/spectra-report/actions/workflows/ci.yml/badge.svg)](https://github.com/surkuar/spectra-report/actions/workflows/ci.yml)
 
 **Playwright test reports that tell you *why* tests failed, not just *which* ones.**
@@ -17,7 +18,7 @@ Spectra groups failures by root cause, adds an AI hint with the likely cause and
 
 ![Failure groups with AI hints](docs/failure-groups.png)
 
-> Status: **v0.1 MVP**. Playwright is fully supported; any other framework works at a basic level through JUnit XML.
+> Status: **v0.2**. Playwright is fully supported; any other framework works at a basic level through JUnit XML.
 
 ---
 
@@ -26,10 +27,8 @@ Spectra groups failures by root cause, adds an AI hint with the likely cause and
 ### 1. Add the reporter
 
 ```bash
-npm i -D github:surkuar/spectra-report
+npm i -D spectra-report
 ```
-
-> Spectra is not on npm yet, so install it from GitHub as shown. An npm release (`npm i -D spectra-report`) is planned.
 
 ```ts
 // playwright.config.ts
