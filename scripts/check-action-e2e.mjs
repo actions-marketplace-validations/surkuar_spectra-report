@@ -1,6 +1,6 @@
 // Checks what the Action produced in the "Action end to end" CI job.
 //
-//   node scripts/check-action-e2e.mjs <reportDir> <anthropic|openai|none> <mockLogFile>
+//   node scripts/check-action-e2e.mjs <reportDir> <anthropic|federation|openai|none> <mockLogFile>
 //
 // Env: OUT_TOTAL, OUT_PASSED, OUT_FAILED, OUT_FLAKY, OUT_PASS_RATE (the Action's outputs).
 import fs from 'node:fs';
@@ -34,16 +34,30 @@ if (mode === 'none') {
   check(report.clusters.every((c) => !c.ai && !c.aiError), 'AI ran without an API key');
   check(requests.length === 0, `mock AI got ${requests.length} request(s) without an API key`);
 } else {
-  const model = mode === 'anthropic' ? 'claude-haiku-5-5' : 'gpt-4.1-mini';
+  const anthropicLike = mode === 'anthropic' || mode === 'federation';
+  const model = anthropicLike ? 'claude-haiku-5-5' : 'gpt-4.1-mini';
+  // Federation: the SDK first exchanges the GitHub OIDC token, then calls with the access token.
+  const exchanges = requests.filter((r) => r.path.endsWith('/v1/oauth/token'));
+  if (mode === 'federation') {
+    check(exchanges.length >= 1, 'federation: no token exchange reached the mock');
+    for (const x of exchanges) {
+      check(x.grantType === 'urn:ietf:params:oauth:grant-type:jwt-bearer', `federation: grant_type ${x.grantType}`);
+      check(x.assertionIsJwt, 'federation: the assertion sent was not a JWT (GitHub OIDC token missing?)');
+      check(x.federationRuleId === 'fdrl_mock', `federation: rule ${x.federationRuleId}, expected fdrl_mock`);
+    }
+  } else check(exchanges.length === 0, `${mode}: unexpected token exchange`);
+  const calls = requests.filter((r) => !r.path.endsWith('/v1/oauth/token'));
   for (const c of report.clusters) {
     check(!c.aiError, `group "${c.title}" has aiError: ${c.aiError}`);
     check(c.ai?.summary === 'Mock AI summary', `group "${c.title}" has no AI insight`);
     // Empty ai-model input must fall back to the provider's default model.
     check(c.ai?.model === model, `group "${c.title}" model ${c.ai?.model}, expected ${model}`);
   }
-  check(requests.length === report.clusters.length, `mock AI got ${requests.length} request(s), expected ${report.clusters.length}`);
-  for (const r of requests) {
-    if (mode === 'anthropic') check(r.path === '/v1/messages' && r.hasApiKeyHeader, `bad Anthropic request ${JSON.stringify(r)}`);
+  check(calls.length === report.clusters.length, `mock AI got ${calls.length} request(s), expected ${report.clusters.length}`);
+  for (const r of calls) {
+    // The Anthropic SDK sends the API key as x-api-key or, on current API versions, as a bearer token.
+    if (mode === 'anthropic') check(r.path === '/v1/messages' && (r.hasApiKeyHeader || r.hasBearer), `bad Anthropic request ${JSON.stringify(r)}`);
+    else if (mode === 'federation') check(r.path === '/v1/messages' && r.federatedBearer && !r.hasApiKeyHeader, `federation: call not made with the exchanged token ${JSON.stringify(r)}`);
     else check(r.path === '/v1/chat/completions' && r.hasBearer, `bad OpenAI request ${JSON.stringify(r)}`);
     check(r.model === model, `request used model ${r.model}, expected ${model}`);
   }

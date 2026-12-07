@@ -1,8 +1,15 @@
 /**
  * AI failure explanation: one call per failure group, cached by signature.
- * Providers: Anthropic Messages API (default) or any OpenAI-compatible Chat Completions API.
- * Uses global fetch — no SDK dependency.
+ * Providers: Anthropic Messages API (default) through the official SDK, or any
+ * OpenAI-compatible Chat Completions API through global fetch.
+ *
+ * Anthropic credentials, first match wins: SPECTRA_AI_API_KEY, ANTHROPIC_API_KEY,
+ * ANTHROPIC_AUTH_TOKEN, then the SDK's credential chain: Workload Identity Federation
+ * (ANTHROPIC_FEDERATION_RULE_ID + ANTHROPIC_ORGANIZATION_ID + an identity token) or an
+ * `ant auth login` profile. No long-lived key has to be stored for the last two.
  */
+// Types only: the SDK is loaded on the first Anthropic call, so runs without AI need nothing installed.
+import type Anthropic from '@anthropic-ai/sdk';
 import type { AiCategory, AiInsight, Cluster, TestCase } from './types.js';
 import { primaryError } from './cluster.js';
 import { redact } from './redact.js';
@@ -12,13 +19,25 @@ export type AiProvider = 'anthropic' | 'openai';
 
 export interface AiOptions {
   provider: AiProvider;
+  /** Empty for Anthropic means: let the SDK resolve a token, federation or a profile. */
   apiKey: string;
   model: string;
   baseUrl?: string;
   maxClusters: number;
   maxChars: number;
   timeoutMs: number;
+  /** Retries per call on 429, 5xx and connection errors (Anthropic, via the SDK). Default: SDK's. */
+  maxRetries?: number;
   extraRedactions?: RegExp[];
+}
+
+/** Which Anthropic credential the environment offers besides an API key, if any. */
+export function anthropicKeylessCredential(env: NodeJS.ProcessEnv): 'auth-token' | 'federation' | 'profile' | undefined {
+  const str = (name: string): string | undefined => env[name]?.trim() || undefined;
+  if (str('ANTHROPIC_AUTH_TOKEN')) return 'auth-token';
+  if (str('ANTHROPIC_FEDERATION_RULE_ID') && str('ANTHROPIC_ORGANIZATION_ID')) return 'federation';
+  if (str('ANTHROPIC_PROFILE')) return 'profile';
+  return undefined;
 }
 
 export const DEFAULT_MODELS: Record<AiProvider, string> = {
@@ -43,13 +62,17 @@ export function aiOptionsFromEnv(
   if (explicit === 'anthropic' || explicit === 'openai') provider = explicit;
   else {
     if (explicit) warn(`spectra: unknown SPECTRA_AI_PROVIDER "${explicit}" (expected anthropic or openai); choosing from the API key set`);
-    provider = str('ANTHROPIC_API_KEY') ? 'anthropic' : str('OPENAI_API_KEY') ? 'openai' : undefined;
+    provider =
+      str('ANTHROPIC_API_KEY') || anthropicKeylessCredential(env) ? 'anthropic' : str('OPENAI_API_KEY') ? 'openai' : undefined;
   }
   if (!provider) return undefined;
 
   const apiKey = str('SPECTRA_AI_API_KEY') ?? str(provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY');
   const baseUrl = str('SPECTRA_AI_BASE_URL');
-  if (!apiKey && !baseUrl) {
+  // Anthropic also works without a key: an auth token, federation, a named profile, or, when
+  // the provider is chosen explicitly, the active `ant auth login` profile.
+  const keyless = provider === 'anthropic' && (anthropicKeylessCredential(env) || explicit === 'anthropic');
+  if (!apiKey && !baseUrl && !keyless) {
     if (explicit) warn(`spectra: SPECTRA_AI_PROVIDER is ${provider} but no API key or base URL is set; AI is off`);
     return undefined;
   }
@@ -142,27 +165,79 @@ export function parseInsight(text: string, model?: string): AiInsight {
   return insight;
 }
 
+/** Injectable fetch, for tests and proxies. Headers arrive as a plain object with lower-case names. */
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
-export async function callModel(prompt: string, opts: AiOptions, fetchImpl: FetchLike = fetch as unknown as FetchLike): Promise<string> {
-  const signal = AbortSignal.timeout(opts.timeoutMs);
-  if (opts.provider === 'anthropic') {
-    const url = `${(opts.baseUrl ?? 'https://api.anthropic.com').replace(/\/$/, '')}/v1/messages`;
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': opts.apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: opts.model, max_tokens: 700, system: SYSTEM_PROMPT, messages: [{ role: 'user', content: prompt }] }),
-      signal,
+/** One SDK client per options object, so a federation token is exchanged once per run. */
+const clients = new WeakMap<AiOptions, Anthropic>();
+
+let sdk: Promise<typeof import('@anthropic-ai/sdk')> | undefined;
+function loadSdk(): Promise<typeof import('@anthropic-ai/sdk')> {
+  sdk ??= import('@anthropic-ai/sdk').catch((e) => {
+    sdk = undefined;
+    throw new Error(`the Anthropic SDK (@anthropic-ai/sdk) could not be loaded: ${(e as Error)?.message ?? e}`);
+  });
+  return sdk;
+}
+
+async function anthropicClient(opts: AiOptions, fetchImpl?: FetchLike): Promise<Anthropic> {
+  const known = fetchImpl ? undefined : clients.get(opts);
+  if (known) return known;
+  const { default: AnthropicClient } = await loadSdk();
+  const client = new AnthropicClient({
+    // An explicit key wins. Undefined lets the SDK read ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN,
+    // federation or a profile, in its documented order. Empty env values count as unset.
+    apiKey: opts.apiKey || undefined,
+    baseURL: opts.baseUrl?.replace(/\/$/, '') || undefined,
+    timeout: opts.timeoutMs,
+    ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
+    ...(fetchImpl ? { fetch: adaptFetch(fetchImpl) } : {}),
+  });
+  if (!fetchImpl) clients.set(opts, client);
+  return client;
+}
+
+/** Lets a FetchLike stand in for the fetch the SDK expects. */
+function adaptFetch(fetchImpl: FetchLike): typeof fetch {
+  return (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const res = await fetchImpl(String(input instanceof Request ? input.url : input), {
+      method: init.method ?? 'GET',
+      headers: Object.fromEntries(new Headers(init.headers)),
+      body: typeof init.body === 'string' ? init.body : '',
+      signal: init.signal ?? undefined,
     });
-    const body = await res.text();
-    if (!res.ok) throw new Error(`Anthropic API ${res.status}: ${truncate(body, 300)}`);
-    const json = JSON.parse(body);
-    return (json.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('');
+    if (res instanceof Response) return res;
+    return new Response(await res.text(), { status: res.status, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+}
+
+export async function callModel(prompt: string, opts: AiOptions, fetchImpl?: FetchLike): Promise<string> {
+  if (opts.provider === 'anthropic') {
+    const client = await anthropicClient(opts, fetchImpl);
+    const { APIError } = await loadSdk();
+    let message: Anthropic.Message;
+    try {
+      message = await client.messages.create({
+        model: opts.model,
+        max_tokens: 700,
+        system: SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: prompt }],
+      });
+    } catch (e) {
+      if (e instanceof APIError) throw new Error(`Anthropic API ${e.status ?? 'error'}: ${truncate(e.message, 300)}`);
+      throw e;
+    }
+    return message.content
+      .filter((b): b is Anthropic.TextBlock => b.type === 'text')
+      .map((b) => b.text)
+      .join('');
   }
+  const signal = AbortSignal.timeout(opts.timeoutMs);
+  const doFetch = fetchImpl ?? (fetch as unknown as FetchLike);
   const url = `${(opts.baseUrl ?? 'https://api.openai.com/v1').replace(/\/$/, '')}/chat/completions`;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (opts.apiKey) headers.authorization = `Bearer ${opts.apiKey}`;
-  const res = await fetchImpl(url, {
+  const res = await doFetch(url, {
     method: 'POST',
     headers,
     body: JSON.stringify({

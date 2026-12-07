@@ -1,6 +1,17 @@
 import { primaryError } from './cluster.js';
 import { redact } from './redact.js';
 import { truncate } from './util.js';
+/** Which Anthropic credential the environment offers besides an API key, if any. */
+export function anthropicKeylessCredential(env) {
+    const str = (name) => env[name]?.trim() || undefined;
+    if (str('ANTHROPIC_AUTH_TOKEN'))
+        return 'auth-token';
+    if (str('ANTHROPIC_FEDERATION_RULE_ID') && str('ANTHROPIC_ORGANIZATION_ID'))
+        return 'federation';
+    if (str('ANTHROPIC_PROFILE'))
+        return 'profile';
+    return undefined;
+}
 export const DEFAULT_MODELS = {
     anthropic: 'claude-haiku-5-5',
     openai: 'gpt-4.1-mini',
@@ -21,13 +32,17 @@ export function aiOptionsFromEnv(env = process.env, warn = (m) => console.error(
     else {
         if (explicit)
             warn(`spectra: unknown SPECTRA_AI_PROVIDER "${explicit}" (expected anthropic or openai); choosing from the API key set`);
-        provider = str('ANTHROPIC_API_KEY') ? 'anthropic' : str('OPENAI_API_KEY') ? 'openai' : undefined;
+        provider =
+            str('ANTHROPIC_API_KEY') || anthropicKeylessCredential(env) ? 'anthropic' : str('OPENAI_API_KEY') ? 'openai' : undefined;
     }
     if (!provider)
         return undefined;
     const apiKey = str('SPECTRA_AI_API_KEY') ?? str(provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY');
     const baseUrl = str('SPECTRA_AI_BASE_URL');
-    if (!apiKey && !baseUrl) {
+    // Anthropic also works without a key: an auth token, federation, a named profile, or, when
+    // the provider is chosen explicitly, the active `ant auth login` profile.
+    const keyless = provider === 'anthropic' && (anthropicKeylessCredential(env) || explicit === 'anthropic');
+    if (!apiKey && !baseUrl && !keyless) {
         if (explicit)
             warn(`spectra: SPECTRA_AI_PROVIDER is ${provider} but no API key or base URL is set; AI is off`);
         return undefined;
@@ -116,27 +131,78 @@ export function parseInsight(text, model) {
         throw new Error('AI reply was missing summary and likelyCause');
     return insight;
 }
-export async function callModel(prompt, opts, fetchImpl = fetch) {
-    const signal = AbortSignal.timeout(opts.timeoutMs);
-    if (opts.provider === 'anthropic') {
-        const url = `${(opts.baseUrl ?? 'https://api.anthropic.com').replace(/\/$/, '')}/v1/messages`;
-        const res = await fetchImpl(url, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-api-key': opts.apiKey, 'anthropic-version': '2023-06-01' },
-            body: JSON.stringify({ model: opts.model, max_tokens: 700, system: SYSTEM_PROMPT, messages: [{ role: 'user', content: prompt }] }),
-            signal,
+/** One SDK client per options object, so a federation token is exchanged once per run. */
+const clients = new WeakMap();
+let sdk;
+function loadSdk() {
+    sdk ??= import('@anthropic-ai/sdk').catch((e) => {
+        sdk = undefined;
+        throw new Error(`the Anthropic SDK (@anthropic-ai/sdk) could not be loaded: ${e?.message ?? e}`);
+    });
+    return sdk;
+}
+async function anthropicClient(opts, fetchImpl) {
+    const known = fetchImpl ? undefined : clients.get(opts);
+    if (known)
+        return known;
+    const { default: AnthropicClient } = await loadSdk();
+    const client = new AnthropicClient({
+        // An explicit key wins. Undefined lets the SDK read ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN,
+        // federation or a profile, in its documented order. Empty env values count as unset.
+        apiKey: opts.apiKey || undefined,
+        baseURL: opts.baseUrl?.replace(/\/$/, '') || undefined,
+        timeout: opts.timeoutMs,
+        ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
+        ...(fetchImpl ? { fetch: adaptFetch(fetchImpl) } : {}),
+    });
+    if (!fetchImpl)
+        clients.set(opts, client);
+    return client;
+}
+/** Lets a FetchLike stand in for the fetch the SDK expects. */
+function adaptFetch(fetchImpl) {
+    return (async (input, init = {}) => {
+        const res = await fetchImpl(String(input instanceof Request ? input.url : input), {
+            method: init.method ?? 'GET',
+            headers: Object.fromEntries(new Headers(init.headers)),
+            body: typeof init.body === 'string' ? init.body : '',
+            signal: init.signal ?? undefined,
         });
-        const body = await res.text();
-        if (!res.ok)
-            throw new Error(`Anthropic API ${res.status}: ${truncate(body, 300)}`);
-        const json = JSON.parse(body);
-        return (json.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+        if (res instanceof Response)
+            return res;
+        return new Response(await res.text(), { status: res.status, headers: { 'content-type': 'application/json' } });
+    });
+}
+export async function callModel(prompt, opts, fetchImpl) {
+    if (opts.provider === 'anthropic') {
+        const client = await anthropicClient(opts, fetchImpl);
+        const { APIError } = await loadSdk();
+        let message;
+        try {
+            message = await client.messages.create({
+                model: opts.model,
+                max_tokens: 700,
+                system: SYSTEM_PROMPT,
+                messages: [{ role: 'user', content: prompt }],
+            });
+        }
+        catch (e) {
+            if (e instanceof APIError)
+                throw new Error(`Anthropic API ${e.status ?? 'error'}: ${truncate(e.message, 300)}`);
+            throw e;
+        }
+        return message.content
+            .filter((b) => b.type === 'text')
+            .map((b) => b.text)
+            .join('');
     }
+    const signal = AbortSignal.timeout(opts.timeoutMs);
+    const doFetch = fetchImpl ?? fetch;
     const url = `${(opts.baseUrl ?? 'https://api.openai.com/v1').replace(/\/$/, '')}/chat/completions`;
     const headers = { 'content-type': 'application/json' };
     if (opts.apiKey)
         headers.authorization = `Bearer ${opts.apiKey}`;
-    const res = await fetchImpl(url, {
+    const res = await doFetch(url, {
         method: 'POST',
         headers,
         body: JSON.stringify({

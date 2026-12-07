@@ -121,7 +121,7 @@ test('JUnit import maps passed, failed, skipped and flaky', () => {
   assert.equal(parseXml('<a x="1"><b/>t</a>').children[0].attrs.x, '1');
 });
 
-const aiOpts: AiOptions = { provider: 'anthropic', apiKey: 'k', model: 'test-model', maxClusters: 2, maxChars: 4000, timeoutMs: 2000 };
+const aiOpts: AiOptions = { provider: 'anthropic', apiKey: 'k', model: 'test-model', maxClusters: 2, maxChars: 4000, timeoutMs: 2000, maxRetries: 0 };
 
 test('parseInsight accepts JSON wrapped in prose and clamps values', () => {
   const i = parseInsight('Here you go:\n```json\n{"summary":"Login button missing","likelyCause":"Renamed","suggestedFix":"Update locator","category":"locator","confidence":1.7}\n```');
@@ -155,7 +155,9 @@ test('explainClusters calls once per group, caches, caps calls and never throws'
   assert.equal(r.calls, 2);
   assert.equal(r.errors, 1);
   assert.equal(calls[0].url, 'https://api.anthropic.com/v1/messages');
-  assert.equal(calls[0].headers['x-api-key'], 'k');
+  // The SDK sends the API key as a bearer token (current API version).
+  assert.equal(calls[0].headers.authorization ?? `Bearer ${calls[0].headers['x-api-key']}`, 'Bearer k');
+  assert.ok(calls[0].headers['anthropic-version']);
   assert.equal(calls[0].body.model, 'test-model');
   assert.equal(clusters[0].ai?.category, 'timing');
   assert.match(clusters[1].aiError ?? '', /529/);
@@ -232,6 +234,83 @@ test('OpenAI-compatible provider uses chat completions', async () => {
   await explainClusters(clusters, new Map([[tests[0].id, tests[0]]]), { ...aiOpts, provider: 'openai', baseUrl: 'http://localhost:11434/v1/' }, {}, fetchImpl);
   assert.equal(seen, 'http://localhost:11434/v1/chat/completions Bearer k');
   assert.equal(clusters[0].ai?.category, 'locator');
+});
+
+const AUTH_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'ANTHROPIC_WORKSPACE_ID', 'ANTHROPIC_SERVICE_ACCOUNT_ID', 'ANTHROPIC_BASE_URL'];
+
+/** Runs fn with only the given Anthropic auth variables set in process.env, then restores them. */
+async function withAuthEnv(vars: Record<string, string>, fn: () => Promise<void>): Promise<void> {
+  const saved = Object.fromEntries(AUTH_VARS.map((k) => [k, process.env[k]]));
+  for (const k of AUTH_VARS) delete process.env[k];
+  Object.assign(process.env, vars);
+  try {
+    await fn();
+  } finally {
+    for (const k of AUTH_VARS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
+const insightReply = JSON.stringify({ content: [{ type: 'text', text: '{"summary":"S","likelyCause":"C","suggestedFix":"F","category":"timing","confidence":0.5}' }] });
+
+test('aiOptionsFromEnv: Anthropic works without an API key (auth token, federation, profile)', () => {
+  const warnings: string[] = [];
+  const warn = (m: string) => warnings.push(m);
+  const fed = aiOptionsFromEnv(actionEnv({ ANTHROPIC_FEDERATION_RULE_ID: 'fdrl_1', ANTHROPIC_ORGANIZATION_ID: 'org' }), warn);
+  assert.equal(fed?.provider, 'anthropic');
+  assert.equal(fed?.apiKey, '');
+  assert.equal(aiOptionsFromEnv(actionEnv({ ANTHROPIC_AUTH_TOKEN: 't' }), warn)?.provider, 'anthropic');
+  assert.equal(aiOptionsFromEnv(actionEnv({ ANTHROPIC_PROFILE: 'ci' }), warn)?.provider, 'anthropic');
+  // Explicit anthropic with nothing else set: the SDK may still find an `ant auth login` profile.
+  assert.equal(aiOptionsFromEnv(actionEnv({ SPECTRA_AI_PROVIDER: 'anthropic' }), warn)?.provider, 'anthropic');
+  // A federation rule without an organization is not enough to turn AI on by itself.
+  assert.equal(aiOptionsFromEnv(actionEnv({ ANTHROPIC_FEDERATION_RULE_ID: 'fdrl_1' }), warn), undefined);
+  // An API key still wins over keyless credentials.
+  assert.equal(aiOptionsFromEnv(actionEnv({ ANTHROPIC_API_KEY: 'sk-ant-x', ANTHROPIC_AUTH_TOKEN: 't' }), warn)?.apiKey, 'sk-ant-x');
+  assert.equal(warnings.length, 0);
+});
+
+test('Anthropic calls use ANTHROPIC_AUTH_TOKEN when no key is set; an empty key does not block it', async () => {
+  await withAuthEnv({ ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: 'tok-123' }, async () => {
+    let auth = '';
+    const fetchImpl: FetchLike = async (_url, init) => {
+      auth = init.headers.authorization ?? '';
+      return { ok: true, status: 200, text: async () => insightReply };
+    };
+    const tests = [tc('a', 'failed', 'x')];
+    const clusters = clusterFailures(tests);
+    const r = await explainClusters(clusters, new Map([[tests[0].id, tests[0]]]), { ...aiOpts, apiKey: '' }, {}, fetchImpl);
+    assert.equal(r.errors, 0, clusters[0].aiError);
+    assert.equal(auth, 'Bearer tok-123');
+    assert.equal(clusters[0].ai?.summary, 'S');
+  });
+});
+
+test('Anthropic calls exchange a federation identity token for an access token', async () => {
+  await withAuthEnv(
+    { ANTHROPIC_FEDERATION_RULE_ID: 'fdrl_1', ANTHROPIC_ORGANIZATION_ID: '00000000-0000-0000-0000-000000000000', ANTHROPIC_IDENTITY_TOKEN: 'gha.jwt.value' },
+    async () => {
+      const seen: { url: string; auth?: string; body: string }[] = [];
+      const fetchImpl: FetchLike = async (url, init) => {
+        seen.push({ url, auth: init.headers.authorization, body: init.body });
+        if (url.endsWith('/v1/oauth/token'))
+          return { ok: true, status: 200, text: async () => JSON.stringify({ access_token: 'fed-access', token_type: 'Bearer', expires_in: 600 }) };
+        return { ok: true, status: 200, text: async () => insightReply };
+      };
+      const tests = [tc('a', 'failed', 'x'), tc('b', 'failed', 'y')];
+      const clusters = clusterFailures(tests);
+      const r = await explainClusters(clusters, new Map(tests.map((t) => [t.id, t])), { ...aiOpts, apiKey: '' }, {}, fetchImpl);
+      assert.equal(r.errors, 0, clusters.map((c) => c.aiError).join(' / '));
+      const exchanges = seen.filter((s) => s.url.endsWith('/v1/oauth/token'));
+      assert.ok(exchanges.length >= 1);
+      assert.match(exchanges[0].body, /gha\.jwt\.value/);
+      const calls = seen.filter((s) => s.url.endsWith('/v1/messages'));
+      assert.equal(calls.length, 2);
+      for (const c of calls) assert.equal(c.auth, 'Bearer fed-access');
+    },
+  );
 });
 
 test('summary has the sticky marker, new failures and escapes pipes', () => {
