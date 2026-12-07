@@ -43,6 +43,7 @@ export type FetchLike = (url: string, init: {
     status: number;
     text(): Promise<string>;
 }>;
+export declare const MAX_OUTPUT_TOKENS = 1500;
 export declare function callModel(prompt: string, opts: AiOptions, fetchImpl?: FetchLike): Promise<string>;
 export interface ExplainResult {
     calls: number;

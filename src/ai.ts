@@ -202,6 +202,11 @@ export function parseInsight(text: string, model?: string): AiInsight {
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
+// Room for the JSON answer (about 300 tokens) plus the model's thinking. Thinking counts
+// against max_tokens: Haiku 5.5 used up to 540 thinking tokens on a real suite, which cut
+// off the answer at 700. Only tokens actually generated are billed.
+export const MAX_OUTPUT_TOKENS = 1500;
+
 export async function callModel(prompt: string, opts: AiOptions, fetchImpl: FetchLike = fetch as unknown as FetchLike): Promise<string> {
   const signal = AbortSignal.timeout(opts.timeoutMs);
   if (opts.provider === 'anthropic') {
@@ -209,12 +214,13 @@ export async function callModel(prompt: string, opts: AiOptions, fetchImpl: Fetc
     const res = await fetchImpl(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': opts.apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: opts.model, max_tokens: 700, system: SYSTEM_PROMPT, messages: [{ role: 'user', content: prompt }] }),
+      body: JSON.stringify({ model: opts.model, max_tokens: MAX_OUTPUT_TOKENS, system: SYSTEM_PROMPT, messages: [{ role: 'user', content: prompt }] }),
       signal,
     });
     const body = await res.text();
     if (!res.ok) throw new Error(`Anthropic API ${res.status}: ${truncate(body, 300)}`);
     const json = JSON.parse(body);
+    if (json.stop_reason === 'max_tokens') throw new Error(`AI reply was cut off at max_tokens (${MAX_OUTPUT_TOKENS})`);
     return (json.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('');
   }
   const url = `${(opts.baseUrl ?? 'https://api.openai.com/v1').replace(/\/$/, '')}/chat/completions`;
@@ -226,7 +232,7 @@ export async function callModel(prompt: string, opts: AiOptions, fetchImpl: Fetc
     body: JSON.stringify({
       model: opts.model,
       temperature: 0.2,
-      max_tokens: 700,
+      max_tokens: MAX_OUTPUT_TOKENS,
       messages: [
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: prompt },
@@ -237,6 +243,7 @@ export async function callModel(prompt: string, opts: AiOptions, fetchImpl: Fetc
   const body = await res.text();
   if (!res.ok) throw new Error(`OpenAI-compatible API ${res.status}: ${truncate(body, 300)}`);
   const json = JSON.parse(body);
+  if (json.choices?.[0]?.finish_reason === 'length') throw new Error(`AI reply was cut off at max_tokens (${MAX_OUTPUT_TOKENS})`);
   return json.choices?.[0]?.message?.content ?? '';
 }
 
