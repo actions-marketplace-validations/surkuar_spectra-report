@@ -163,7 +163,7 @@ In the Action: `results-dir: "spectra-results-1 spectra-results-2"`.
 AI is **off unless a key is set**. When it is on, Spectra:
 
 1. groups failures deterministically (no AI) by a normalized error signature: numbers, ids and long strings are masked, and the locator is kept;
-2. sends **one** prompt per *new* group, with the signature, up to 3 example errors, code snippets and step titles;
+2. sends **one** prompt per *new* group, with the signature, up to 3 example errors, code snippets and step titles, plus a short **run context**: the run's 5 largest other groups (signature and one evidence line each), so a group whose cause shows up in another group's error (an SDK change, a build break, a blocking toast) can be linked to it;
 3. stores the answer in `history.json` by signature, so the same failure tomorrow costs nothing;
 4. never fails your build because of AI. Errors and timeouts show on the group card instead.
 
@@ -179,6 +179,7 @@ AI is **off unless a key is set**. When it is on, Spectra:
 | `SPECTRA_AI_MAX_CLUSTERS` / `ai-max-groups` | `10` | Cap on calls per run |
 | `SPECTRA_AI_MAX_CHARS` | `6000` | Cap on prompt size per group |
 | `SPECTRA_AI_TIMEOUT_MS` | `30000` | Per-call timeout |
+| `SPECTRA_AI_RUN_CONTEXT=off` | on | Leave the run's other groups out of each prompt |
 | `SPECTRA_AI=off` | none | Force off |
 
 AI text is always labelled as a hint with a confidence score. Treat it as a starting point, not a diagnosis.
