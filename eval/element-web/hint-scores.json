@@ -1,0 +1,318 @@
+{
+  "rubric": {
+    "right": "The hint's primary (first-named) cause is the real cause, or the component that had to change.",
+    "partial": "The real cause or component is named only as an alternative, or the primary cause names the right component with the wrong mechanism or fix.",
+    "wrong": "The real cause or component is not mentioned.",
+    "unverifiable": "No fix or confirmed cause exists yet (for example an open bot-filed flaky issue), so the hint cannot be scored."
+  },
+  "groundTruthConfidence": {
+    "confirmed": "A fix commit or PR changes exactly this, and the failing test passed after it.",
+    "probable": "The run went green after a set of fix commits that explain the failure, but the cause of this specific test was not confirmed separately (attachments were deleted after replay)."
+  },
+  "groups": [
+    {
+      "cluster": "c-996473e059",
+      "title": "locator.click: Test timeout — locator('.mx_GenericEventListSummary')",
+      "groundTruth": "knock/manage-knocks 'approve knock using bar' (#29698): the .mx_JumpToBottomButton shows when it should not and covers the Expand toggle. App bug: RoomView recomputed atEndOfLiveTimeline only on scroll. Fix: PR #36198 (RoomView/TimelinePanel).",
+      "truth": "confirmed",
+      "scores": {
+        "47806761100": "partial",
+        "47821082864": "partial",
+        "47811927082": "partial",
+        "47816251096": "partial",
+        "47838759391": "partial",
+        "47795390913": "unverifiable",
+        "47802693612": "unverifiable"
+      },
+      "note": "The 5 knock-bar hints name the overlay but suggest a test-side wait. The 2 unverifiable hints are other timeline.spec tests in the same signature (open flaky issue #28997); their prompts had no overlay line."
+    },
+    {
+      "cluster": "c-f9af123b39",
+      "title": "Test timeout of 30000ms exceeded. (knock 'approve knock using bar')",
+      "groundTruth": "Same test and cause as #29698 (overlay). This attempt had only the generic timeout and no call log.",
+      "truth": "confirmed",
+      "scores": {
+        "47808171064": "wrong"
+      },
+      "note": "Hint blamed slow fixture setup. The prompt had no specific error to work from."
+    },
+    {
+      "cluster": "c-eac5f9a787",
+      "title": "window.matrixcs.MemoryCryptoStore is not a constructor (299 tests)",
+      "groundTruth": "matrix-js-sdk vNext (#5757) deletes MemoryCryptoStore; Element PR #36193 removes `new window.matrixcs.MemoryCryptoStore()` from playwright/pages/bot.ts.",
+      "truth": "confirmed",
+      "scores": {
+        "47819428091": "right",
+        "47829307949": "right"
+      }
+    },
+    {
+      "cluster": "vNext companions",
+      "clusters": [
+        "c-054e78752d",
+        "c-4d7ba7ee6f",
+        "c-7f59a0e71b",
+        "c-557ce90c23",
+        "c-51f0845fbf",
+        "c-1fb8eda973",
+        "c-6453ad052c",
+        "c-5c63cc7394",
+        "c-cc6034fe35",
+        "c-4cb446a942"
+      ],
+      "title": "Login, consent, soft-logout, reload, legacy crypto store, low-bandwidth, room-list persistence, force_verification reload",
+      "groundTruth": "Same runs as the MemoryCryptoStore group. App code still used IndexedDBCryptoStore and RESTORE_BACKUP_ERROR_BAD_KEY, which matrix-js-sdk vNext removes, so startup and reload flows broke. Both PRs went green only after rebasing onto 'Remove usage of IndexedDBCryptoStore', 'Remove usage of dead RESTORE_BACKUP_ERROR_BAD_KEY' and 'Remove stale instantiations of the MemoryCryptoStore' (from #36193).",
+      "truth": "probable",
+      "scores": {
+        "c-054e78752d/47819428091": "wrong",
+        "c-054e78752d/47829307949": "wrong",
+        "c-4d7ba7ee6f/47819428091": "wrong",
+        "c-4d7ba7ee6f/47829307949": "wrong",
+        "c-7f59a0e71b/47819428091": "wrong",
+        "c-7f59a0e71b/47829307949": "wrong",
+        "c-557ce90c23/47819428091": "partial",
+        "c-557ce90c23/47829307949": "partial",
+        "c-51f0845fbf/47819428091": "wrong",
+        "c-51f0845fbf/47829307949": "wrong",
+        "c-1fb8eda973/47819428091": "wrong",
+        "c-1fb8eda973/47829307949": "wrong",
+        "c-6453ad052c/47819428091": "wrong",
+        "c-6453ad052c/47829307949": "wrong",
+        "c-5c63cc7394/47819428091": "partial",
+        "c-5c63cc7394/47829307949": "partial",
+        "c-cc6034fe35/47819428091": "wrong",
+        "c-4cb446a942/47829307949": "wrong"
+      },
+      "note": "No prompt mentioned crypto or storage. Partial = the hint blamed the app's session restore / soft-logout persistence on reload (right component, cause not found). The rest blamed fixtures, MAS, locators or copy. Each group was explained alone; the 299-test SDK group in the same run was not visible to these calls."
+    },
+    {
+      "cluster": "c-4ff7dabc8d + c-d9d45f62a5 + c-1bdada956d",
+      "title": "'1.12 KB' not visible (file panel, timeline) and file-panel screenshot",
+      "groundTruth": "PR #36186 removed one line from the sample upload file (matrix-org-client-versions.json), so its size became 1.07 KB. The PR's 'Update tests' commit changed both assertions to 1.07 KB and updated file-tiles-list-linux.png.",
+      "truth": "confirmed",
+      "scores": {
+        "c-4ff7dabc8d/47807781141": "partial",
+        "c-d9d45f62a5/47807781141": "partial",
+        "c-1bdada956d/47807781141": "wrong"
+      },
+      "note": "The size hints said the rendered size differs from the expectation and to update it, but guessed a unit/rounding change. The screenshot hint blamed rendering noise."
+    },
+    {
+      "cluster": "PR #35944 screenshots",
+      "clusters": [
+        "c-5845287f84",
+        "c-2fc198cda1",
+        "c-a4325c4dd5",
+        "c-9adac9a21b",
+        "c-02872cb200"
+      ],
+      "title": "Right panel, menu and user-view screenshots in a PR that upgrades the compound menu (AnchoredMenu) and user status UI; one user-view diff in PR #36187 (UserInfo header refactor)",
+      "groundTruth": "The PR's own UI or dependency change altered the rendering; baselines were not updated (PoC, still open). These signatures appear only in runs of these PRs, never in merge-queue runs.",
+      "truth": "probable",
+      "scores": {
+        "c-5845287f84/47868093197": "partial",
+        "c-5845287f84/47873741609": "partial",
+        "c-2fc198cda1/47868093197": "partial",
+        "c-2fc198cda1/47873741609": "right",
+        "c-a4325c4dd5/47868093197": "right",
+        "c-a4325c4dd5/47873741609": "right",
+        "c-9adac9a21b/47868093197": "partial",
+        "c-9adac9a21b/47873741609": "partial",
+        "c-02872cb200/47808171064": "wrong",
+        "c-02872cb200/47868093197": "wrong",
+        "c-02872cb200/47873741609": "wrong"
+      }
+    },
+    {
+      "cluster": "c-04769cd523",
+      "title": "create-room dialog screenshot",
+      "groundTruth": "PR #35849 (center the room visibility dropdown options) intentionally changed the dialog; it merged with updated create-room snapshots.",
+      "truth": "confirmed",
+      "scores": {
+        "47817113683": "partial"
+      }
+    },
+    {
+      "cluster": "c-a55b45aa63",
+      "title": "space new room intro screenshot (6 pixels)",
+      "groundTruth": "PR #36198's first commit changed RoomView timeline handling and shifted the render; the next commit ('Use a dedicated callback to re-check the live timeline end') touched only RoomView/TimelinePanel/TimelineCard and the run went green. A real regression, not noise.",
+      "truth": "confirmed",
+      "scores": {
+        "47869729693": "partial"
+      },
+      "note": "Hint led with rendering noise and suggested regenerating the baseline, which would have hidden the regression; it mentioned a small real style change only as an alternative."
+    },
+    {
+      "cluster": "banner module",
+      "clusters": [
+        "c-28a0748ebb",
+        "c-95a5c2c381",
+        "c-f47961a18a"
+      ],
+      "title": "banner module e2e: heading 'Be in your element', 'Errors in module configuration', 'Show portal' href",
+      "groundTruth": "All 5 failing merge-queue runs contained PR #36195 (Renovate: motion v15 in modules/banner). The module build code-split wrongly, so the banner module did not load. Fix commit in that PR: 'Fix module build wrongly code splitting' (packages/module-api/vite.base.ts). The same PRs passed once #36195 left the queue.",
+      "truth": "confirmed",
+      "scores": {
+        "c-28a0748ebb/47842364042": "partial",
+        "c-28a0748ebb/47843992067": "partial",
+        "c-28a0748ebb/47846152637": "partial",
+        "c-28a0748ebb/47850121761": "partial",
+        "c-28a0748ebb/47851867481": "partial",
+        "c-95a5c2c381/47842364042": "wrong",
+        "c-95a5c2c381/47843992067": "wrong",
+        "c-95a5c2c381/47846152637": "wrong",
+        "c-95a5c2c381/47850121761": "wrong",
+        "c-95a5c2c381/47851867481": "wrong",
+        "c-f47961a18a/47842364042": "partial",
+        "c-f47961a18a/47843992067": "partial",
+        "c-f47961a18a/47846152637": "wrong",
+        "c-f47961a18a/47850121761": "wrong",
+        "c-f47961a18a/47851867481": "partial"
+      },
+      "note": "Every heading hint named 'the banner is not rendering' as the second cause (after a copy change). None looked at the dependency update in the merge group; the prompt does not include the change set."
+    },
+    {
+      "cluster": "nightly Firefox toast",
+      "clusters": [
+        "c-c995db1f8b",
+        "c-8d751341db",
+        "c-0237b96193",
+        "c-761d362fa6",
+        "c-8b3e0afc67",
+        "c-47fb964926",
+        "c-0f26288077",
+        "c-3d7d4d617b"
+      ],
+      "title": "Firefox nightly: 'Notifications' toast missing (195 tests); room-list clicks blocked by a toast",
+      "groundTruth": "Firefox/WebKit block service workers in Element's Playwright config, so Element shows a 'Failed to load service worker' toast that intercepts clicks (documented in PR #35936, merged 2026-11-18, which added a locator handler to dismiss it). The nightly has kept failing since; why the handler does not clear it in time is unknown.",
+      "truth": "confirmed (mechanism); remaining cause unknown",
+      "scores": {
+        "c-c995db1f8b/47760495553": "right",
+        "c-8d751341db/47760495553": "partial",
+        "c-0237b96193/47760495553": "partial",
+        "c-761d362fa6/47760495553": "partial",
+        "c-8b3e0afc67/47760495553": "partial",
+        "c-47fb964926/47760495553": "partial",
+        "c-0f26288077/47760495553": "partial",
+        "c-3d7d4d617b/47760495553": "partial"
+      },
+      "note": "The 195-test hint quoted the 'Failed to load service worker' toast from Playwright's call log and suggested dismissing it in the shared fixture. The click hints found a toast intercepting pointer events but could not say which toast; that text is only in the other group."
+    },
+    {
+      "cluster": "unverifiable",
+      "clusters": {
+        "c-f4c806169e": "event-list-summary screenshot, open flaky #35651 (8 hints)",
+        "c-13b6f8132a": "audio-player thread reply, no matching issue (4)",
+        "c-7ccb38e59b": "invisible-crypto, open flaky #28792 (4; one reply was cut off at max_tokens 700)",
+        "c-fa1fdef054": "spoiler screenshot, open flaky #29654 (3)",
+        "c-8387ffc65b": "room-security-tab Continue, open flaky #30718 (2)",
+        "c-aa70e42f5c": "custom-component grouping, open flaky #36182 (2)",
+        "c-8a860fd484": "event-shields changed identity, open flaky #28778 (2)",
+        "c-b782069b49": "images in timeline screenshot, open flaky #29199 (2)",
+        "c-77ba084437": "1:1 chat after leaving, no matching issue (1)",
+        "c-fa21545834": "code block screenshot, open flaky #29407 (1)",
+        "c-00e65a27fa": "room-security-tab custom level, open flaky #30718 (1)",
+        "c-b5f4a60a43": "knock via people tab, open flaky #34777 (1)",
+        "c-eada4191fc": "read receipts, open flaky #29033 (1)",
+        "c-78c97d3cd8": "Dendrite sliding-sync beforeEach timeout, nightly (1)",
+        "c-6fb50b3bfb": "Firefox 'Turn on key storage' toast missing, nightly (1)"
+      },
+      "count": 34
+    }
+  ],
+  "experiments": [
+    {
+      "name": "finding 8: run context",
+      "date": "2026-12-07",
+      "change": "scripts/hint.mjs --run-context appends to each prompt: the run totals and the 5 largest other groups (test count + error signature, 160 chars), plus: \"Groups in one run can share a root cause, such as a dependency, build or environment change. If another group's error likely explains this one, say so. If not, ignore this context.\"",
+      "runs": [
+        "47819428091",
+        "47829307949",
+        "47760495553",
+        "47842364042"
+      ],
+      "calls": 35,
+      "cost": {
+        "withoutContext": 0.01512,
+        "withContext": 0.01709,
+        "inputTokensPerCall": [
+          1532,
+          1855
+        ],
+        "outputTokensPerCall": [
+          558,
+          605
+        ]
+      },
+      "scoresWithContext": {
+        "c-eac5f9a787/47819428091": "right",
+        "c-054e78752d/47819428091": "right",
+        "c-4d7ba7ee6f/47819428091": "partial",
+        "c-7f59a0e71b/47819428091": "right",
+        "c-557ce90c23/47819428091": "right",
+        "c-51f0845fbf/47819428091": "right",
+        "c-1fb8eda973/47819428091": "right",
+        "c-6453ad052c/47819428091": "right",
+        "c-5c63cc7394/47819428091": "partial",
+        "c-cc6034fe35/47819428091": "right",
+        "c-eac5f9a787/47829307949": "right",
+        "c-054e78752d/47829307949": "right",
+        "c-4d7ba7ee6f/47829307949": "wrong",
+        "c-7f59a0e71b/47829307949": "right",
+        "c-557ce90c23/47829307949": "right",
+        "c-51f0845fbf/47829307949": "right",
+        "c-1fb8eda973/47829307949": "right",
+        "c-6453ad052c/47829307949": "right",
+        "c-5c63cc7394/47829307949": "partial",
+        "c-4cb446a942/47829307949": "wrong",
+        "c-c995db1f8b/47760495553": "right",
+        "c-8d751341db/47760495553": "partial",
+        "c-0237b96193/47760495553": "partial",
+        "c-761d362fa6/47760495553": "partial",
+        "c-8b3e0afc67/47760495553": "partial",
+        "c-47fb964926/47760495553": "partial",
+        "c-0f26288077/47760495553": "partial",
+        "c-3d7d4d617b/47760495553": "partial",
+        "c-78c97d3cd8/47760495553": "unverifiable",
+        "c-6fb50b3bfb/47760495553": "unverifiable",
+        "c-28a0748ebb/47842364042": "right",
+        "c-95a5c2c381/47842364042": "wrong",
+        "c-f47961a18a/47842364042": "partial",
+        "c-7ccb38e59b/47842364042": "unverifiable",
+        "c-f4c806169e/47842364042": "unverifiable"
+      },
+      "summary": {
+        "scored": 31,
+        "without": {
+          "right": 3,
+          "partial": 12,
+          "wrong": 16
+        },
+        "with": {
+          "right": 17,
+          "partial": 11,
+          "wrong": 3
+        },
+        "vNextSmallerGroups": {
+          "hints": 18,
+          "without": {
+            "right": 0,
+            "partial": 4,
+            "wrong": 14
+          },
+          "with": {
+            "right": 13,
+            "partial": 3,
+            "wrong": 2
+          }
+        }
+      },
+      "notes": [
+        "vNext runs: 13 of 18 smaller-group hints now lead with the shared SDK failure; 2 hints considered it and called it unrelated (re-login, soft-logout).",
+        "Nightly: no score change. The context carries signatures only, so the click hints linked their toast to the 195-test Notifications group and 3 guessed it is the Notifications prompt; the blocking toast is the service-worker toast, which appears only in that group's call log.",
+        "Control run: the 2 unrelated flaky groups were not attributed to another group; the banner heading hint now leads with the module not loading.",
+        "One sample per prompt; the model is not deterministic, so small differences are noise. Scored by the same single reviewer."
+      ]
+    }
+  ]
+}
