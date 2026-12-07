@@ -14,6 +14,8 @@ export interface AiOptions {
     maxChars: number;
     timeoutMs: number;
     extraRedactions?: RegExp[];
+    /** Tell the model about the run's other failure groups (default on; SPECTRA_AI_RUN_CONTEXT=off disables). */
+    runContext?: boolean;
 }
 export declare const DEFAULT_MODELS: Record<AiProvider, string>;
 /**
@@ -22,7 +24,14 @@ export declare const DEFAULT_MODELS: Record<AiProvider, string>;
  */
 export declare function aiOptionsFromEnv(env?: NodeJS.ProcessEnv, warn?: (msg: string) => void): AiOptions | undefined;
 export declare const SYSTEM_PROMPT = "You are a senior test automation engineer triaging failed end-to-end tests (usually Playwright).\nYou get one group of failures that share the same error signature.\nExplain the most likely root cause and the most useful next step for the engineer.\nBe concrete and short. Never invent file names or code that is not in the input.\nReply with ONLY a JSON object, no markdown, with exactly these keys:\n{\"summary\": string (max 25 words, what is failing),\n \"likelyCause\": string (max 40 words),\n \"suggestedFix\": string (max 60 words, actionable; may include a short code hint),\n \"category\": one of \"locator\" | \"timing\" | \"test-data\" | \"environment\" | \"product-bug\" | \"assertion\" | \"unknown\",\n \"confidence\": number between 0 and 1}";
-export declare function buildPrompt(cluster: Cluster, tests: TestCase[], maxChars: number, extra?: RegExp[]): string;
+/**
+ * A short summary of the run's other failure groups, for the prompt of `cluster`. Groups in one
+ * run often share a cause (an SDK change, a build break, a blocking toast) that only the largest
+ * group's error shows; each group is otherwise explained on its own. Returns '' when there is
+ * no other group. `clusters` is expected in Spectra's ranking order (largest failures first).
+ */
+export declare function buildRunContext(cluster: Cluster, clusters: Cluster[], testsById: Map<string, TestCase>): string;
+export declare function buildPrompt(cluster: Cluster, tests: TestCase[], maxChars: number, extra?: RegExp[], runContext?: string): string;
 export declare function parseInsight(text: string, model?: string): AiInsight;
 export type FetchLike = (url: string, init: {
     method: string;

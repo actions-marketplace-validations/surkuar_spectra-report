@@ -1,4 +1,4 @@
-import { primaryError } from './cluster.js';
+import { primaryAttempt } from './cluster.js';
 import { redact } from './redact.js';
 import { truncate } from './util.js';
 export const DEFAULT_MODELS = {
@@ -50,6 +50,7 @@ export function aiOptionsFromEnv(env = process.env, warn = (m) => console.error(
         maxClusters: num('SPECTRA_AI_MAX_CLUSTERS', 10, 0),
         maxChars: num('SPECTRA_AI_MAX_CHARS', 6000, 1),
         timeoutMs: num('SPECTRA_AI_TIMEOUT_MS', 30000, 1),
+        runContext: !['off', 'false', '0'].includes(str('SPECTRA_AI_RUN_CONTEXT')?.toLowerCase() ?? ''),
     };
 }
 export const SYSTEM_PROMPT = `You are a senior test automation engineer triaging failed end-to-end tests (usually Playwright).
@@ -62,20 +63,67 @@ Reply with ONLY a JSON object, no markdown, with exactly these keys:
  "suggestedFix": string (max 60 words, actionable; may include a short code hint),
  "category": one of "locator" | "timing" | "test-data" | "environment" | "product-bug" | "assertion" | "unknown",
  "confidence": number between 0 and 1}`;
-export function buildPrompt(cluster, tests, maxChars, extra = []) {
+const CONTEXT_GROUPS = 5;
+const CONTEXT_LINE_CHARS = 160;
+// Lines in an error that name a concrete cause, beyond the signature: an element covering the
+// target, a locator handler firing (e.g. a "Failed to load service worker" toast), a JS error,
+// or a network failure.
+const EVIDENCE = /intercepts pointer events|found locator|Failed to |TypeError|ReferenceError|SyntaxError|is not a (constructor|function)|Cannot read propert|net::ERR_|ECONNREFUSED|ENOTFOUND|status(?: code)? [45]\d\d/i;
+/** The most specific line in a group's first error that the signature does not already show. */
+function evidenceLine(cluster, testsById) {
+    const first = cluster.testIds.map((id) => testsById.get(id)).find((t) => t && primaryAttempt(t)?.error);
+    const message = first ? (primaryAttempt(first)?.error?.message ?? '') : '';
+    for (const raw of message.split('\n')) {
+        const line = raw.trim().replace(/^- /, '');
+        if (line && EVIDENCE.test(line) && !cluster.signature.includes(line))
+            return truncate(line, CONTEXT_LINE_CHARS);
+    }
+    return undefined;
+}
+/**
+ * A short summary of the run's other failure groups, for the prompt of `cluster`. Groups in one
+ * run often share a cause (an SDK change, a build break, a blocking toast) that only the largest
+ * group's error shows; each group is otherwise explained on its own. Returns '' when there is
+ * no other group. `clusters` is expected in Spectra's ranking order (largest failures first).
+ */
+export function buildRunContext(cluster, clusters, testsById) {
+    const others = clusters.filter((o) => o !== cluster);
+    if (!others.length)
+        return '';
+    const failed = clusters.reduce((s, c) => s + (c.failed ?? c.testIds.length), 0);
+    const flaky = clusters.reduce((s, c) => s + (c.flaky ?? 0), 0);
+    const lines = others.slice(0, CONTEXT_GROUPS).map((o) => {
+        const n = o.testIds.length;
+        const evidence = evidenceLine(o, testsById);
+        return `- ${n} test${n === 1 ? '' : 's'}${o.failed === 0 ? ' (flaky)' : ''}: ${truncate(o.signature, CONTEXT_LINE_CHARS)}` +
+            (evidence ? `\n  evidence: ${evidence}` : '');
+    });
+    return [
+        `Run context: this run has ${failed} failed and ${flaky} flaky tests in ${clusters.length} groups. The largest other groups:`,
+        ...lines,
+        "Groups in one run can share a root cause, such as a dependency, build or environment change. If another group's error likely explains this one, say so. If not, ignore this context.",
+    ].join('\n');
+}
+export function buildPrompt(cluster, tests, maxChars, extra = [], runContext = '') {
     const parts = [];
     parts.push(`Error signature: ${cluster.signature}`);
-    parts.push(`Tests affected: ${cluster.testIds.length} (${cluster.newFailures} new since the previous run)`);
+    const flaky = cluster.flaky ?? 0;
+    parts.push(`Tests affected: ${cluster.testIds.length} (${cluster.newFailures} new since the previous run` +
+        (flaky ? `; ${flaky} passed on retry, so the failure is intermittent` : '') +
+        ')');
     const list = tests.slice(0, 10).map((t) => `- ${[t.project, t.file, ...t.titlePath].filter(Boolean).join(' > ')}`);
     parts.push(`Affected tests:\n${list.join('\n')}${tests.length > 10 ? `\n- ...and ${tests.length - 10} more` : ''}`);
     for (const [i, t] of tests.slice(0, 3).entries()) {
-        const err = primaryError(t);
-        const lastAttempt = t.attempts[t.attempts.length - 1];
-        const failedSteps = lastAttempt ? flattenSteps(lastAttempt.steps).filter((s) => s.error).map((s) => s.title) : [];
-        const recentSteps = lastAttempt ? flattenSteps(lastAttempt.steps).slice(-8).map((s) => s.title) : [];
+        // Steps come from the attempt the error belongs to: for a flaky test the last attempt passed.
+        const primary = primaryAttempt(t);
+        const err = primary?.error;
+        const attempt = primary?.attempt ?? t.attempts[t.attempts.length - 1];
+        const failedSteps = attempt ? flattenSteps(attempt.steps).filter((s) => s.error).map((s) => s.title) : [];
+        const recentSteps = attempt ? flattenSteps(attempt.steps).slice(-8).map((s) => s.title) : [];
         parts.push([
             `Example ${i + 1}: ${t.titlePath.join(' > ')}`,
-            `Retries: ${t.attempts.length - 1}. History (oldest first): ${(t.history ?? []).slice(-10).map((h) => h.status).join(', ') || 'none'}`,
+            `Status: ${t.status === 'flaky' ? 'flaky (failed, then passed on retry)' : t.status}. ` +
+                `Retries: ${t.attempts.length - 1}. History (oldest first): ${(t.history ?? []).slice(-10).map((h) => h.status).join(', ') || 'none'}`,
             err ? `Error:\n${truncate(err.message, 1500)}` : '',
             err?.snippet ? `Code snippet:\n${truncate(err.snippet, 1200)}` : '',
             failedSteps.length ? `Failed steps: ${failedSteps.join(' | ')}` : '',
@@ -84,7 +132,13 @@ export function buildPrompt(cluster, tests, maxChars, extra = []) {
             .filter(Boolean)
             .join('\n'));
     }
-    return truncate(redact(parts.join('\n\n'), extra), maxChars);
+    const body = redact(parts.join('\n\n'), extra);
+    const context = runContext ? redact(runContext, extra) : '';
+    // The group's own evidence comes first: the context only gets room if at least half the
+    // budget is left for the body, and the body is shortened before the context is.
+    if (!context || context.length + 2 > maxChars / 2)
+        return truncate(body, maxChars);
+    return `${truncate(body, maxChars - context.length - 2)}\n\n${context}`;
 }
 function flattenSteps(steps) {
     const out = [];
@@ -204,7 +258,8 @@ export async function explainClusters(clusters, testsById, opts, cache, fetchImp
         result.calls++;
         try {
             const tests = c.testIds.map((id) => testsById.get(id)).filter((t) => !!t);
-            const text = await callModel(buildPrompt(c, tests, opts.maxChars, opts.extraRedactions), opts, fetchImpl);
+            const context = opts.runContext === false ? '' : buildRunContext(c, clusters, testsById);
+            const text = await callModel(buildPrompt(c, tests, opts.maxChars, opts.extraRedactions, context), opts, fetchImpl);
             c.ai = parseInsight(text, opts.model);
             // defineProperty, not `cache[key] =`: a signature such as "__proto__" must become
             // an ordinary entry, not replace the object's prototype.

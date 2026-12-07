@@ -16,10 +16,15 @@ const report = JSON.parse(fs.readFileSync(path.join(reportDir, 'data', 'report.j
 check(fs.existsSync(path.join(reportDir, 'index.html')), 'index.html missing');
 check(fs.existsSync(path.join(reportDir, 'summary.md')), 'summary.md missing');
 
-// Fixture test/fixtures/action-e2e.xml: 5 tests, 1 passed, 2 failed, 1 flaky, 1 skipped, 2 groups.
+// Fixture test/fixtures/action-e2e.xml: 5 tests, 1 passed, 2 failed, 1 flaky, 1 skipped,
+// 2 failure groups plus 1 flaky-only group.
 const s = report.stats;
 check(s.total === 5 && s.passed === 1 && s.failed === 2 && s.flaky === 1 && s.skipped === 1, `unexpected stats ${JSON.stringify(s)}`);
-check(report.clusters.length === 2, `expected 2 failure groups, got ${report.clusters.length}`);
+const failureGroups = report.clusters.filter((c) => c.failed > 0).length;
+const flakyGroups = report.clusters.filter((c) => c.failed === 0).length;
+check(failureGroups === 2, `expected 2 failure groups, got ${failureGroups}`);
+check(flakyGroups === 1, `expected 1 flaky group, got ${flakyGroups}`);
+check(process.env.OUT_FAILURE_GROUPS === '2', `output failure-groups=${process.env.OUT_FAILURE_GROUPS}, expected 2`);
 
 // The Action's outputs must match the report.
 const outputs = { OUT_TOTAL: s.total, OUT_PASSED: s.passed, OUT_FAILED: s.failed, OUT_FLAKY: s.flaky };

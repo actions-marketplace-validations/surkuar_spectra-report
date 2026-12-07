@@ -114,6 +114,7 @@ jobs:
           OUT_FAILED: ${{ steps.spectra.outputs.failed }}
           OUT_FLAKY: ${{ steps.spectra.outputs.flaky }}
           OUT_PASS_RATE: ${{ steps.spectra.outputs.pass-rate }}
+          OUT_FAILURE_GROUPS: ${{ steps.spectra.outputs.failure-groups }}
           MODE: ${{ matrix.ai }}
         run: node scripts/check-action-e2e.mjs e2e-report "$MODE" "$RUNNER_TEMP/mock-ai.jsonl"
 
