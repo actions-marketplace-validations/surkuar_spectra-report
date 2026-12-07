@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { clusterFailures, errorSignature, extractLocator, normalizeLine } from '../src/cluster.js';
+import { clusterFailures, errorSignature, extractLocator, failureGroups, flakyGroups, normalizeLine, primaryError } from '../src/cluster.js';
 import { flakeRate, annotateWithHistory, emptyHistory, nextHistory } from '../src/history.js';
 import { redact, redactTest } from '../src/redact.js';
 import { importJUnit, parseXml } from '../src/importers/junit.js';
-import { aiOptionsFromEnv, buildPrompt, explainClusters, parseInsight, type AiOptions, type FetchLike } from '../src/ai.js';
+import { aiOptionsFromEnv, buildPrompt, buildRunContext, callModel, explainClusters, MAX_OUTPUT_TOKENS, parseInsight, type AiOptions, type FetchLike } from '../src/ai.js';
 import { renderSummary, COMMENT_MARKER } from '../src/summary.js';
 import { generate, safeJson } from '../src/generate.js';
 import type { HistoryEntry, RawRun, Status, TestCase } from '../src/types.js';
@@ -53,6 +53,66 @@ test('same cause with different timeouts groups together; different locators do 
   assert.equal(clusters[0].testIds.length, 2);
   assert.equal(tests[0].clusterId, clusters[0].id);
   assert.equal(tests[3].clusterId, undefined);
+});
+
+// Shaped like element-hq/element-web#29698: a flaky timeout whose real cause is in the second error.
+const GENERIC_TIMEOUT = 'Test timeout of 30000ms exceeded.';
+const overlayError = (target: string) =>
+  `Error: locator.click: Test timeout of 30000ms exceeded.\nCall log:\n  - waiting for locator('${target}').getByRole('button', { name: 'Expand' })\n` +
+  `      - <svg>…</svg> from <div class="mx_JumpToBottomButton">…</div> subtree intercepts pointer events`;
+
+function flakyTc(id: string, errors: string[]): TestCase {
+  const failedRun = { retry: 0, status: 'timedOut' as const, durationMs: 30000, errors: errors.map((message) => ({ message })), steps: [{ title: 'Click', durationMs: 30000, error: 'timeout', steps: [] }], attachments: [], stdout: [], stderr: [] };
+  const passedRun = { retry: 1, status: 'passed' as const, durationMs: 3000, errors: [], steps: [{ title: 'Fixture "browser"', durationMs: 5, steps: [] }], attachments: [], stdout: [], stderr: [] };
+  return tc(id, 'flaky', undefined, { attempts: [failedRun, passedRun] });
+}
+
+test('primaryError skips the generic test timeout when a more specific error exists', () => {
+  const t = flakyTc('k', [GENERIC_TIMEOUT, overlayError('.mx_GenericEventListSummary')]);
+  assert.match(primaryError(t)!.message, /intercepts pointer events/);
+  // Only the generic error: it is still used.
+  assert.equal(primaryError(tc('g', 'failed', GENERIC_TIMEOUT))!.message, GENERIC_TIMEOUT);
+  // Timeouts with different stuck locators no longer collapse into one "Test timeout" group.
+  const a = tc('a', 'failed', undefined, { attempts: [{ ...t.attempts[0] }] });
+  const b = tc('b', 'failed', undefined, { attempts: [{ ...t.attempts[0], errors: [{ message: GENERIC_TIMEOUT }, { message: overlayError('#composer') }] }] });
+  a.status = b.status = 'failed';
+  assert.equal(clusterFailures([a, b]).length, 2);
+});
+
+test('flaky tests are grouped by their failed attempt, after failure groups', () => {
+  const failed = tc('f', 'failed', "expect(locator).toBeVisible() failed\nLocator: getByRole('dialog')");
+  const sameCause = tc('s', 'flaky', undefined, {
+    attempts: [
+      { ...failed.attempts[0], status: 'failed' },
+      { ...failed.attempts[0], retry: 1, status: 'passed', errors: [] },
+    ],
+  });
+  const knock = flakyTc('k', [GENERIC_TIMEOUT, overlayError('.mx_GenericEventListSummary')]);
+  const tests = [knock, sameCause, failed, tc('p', 'passed')];
+  const clusters = clusterFailures(tests);
+  assert.equal(clusters.length, 2);
+  // The failure group (with a flaky member) ranks first; the flaky-only group second.
+  assert.deepEqual([clusters[0].failed, clusters[0].flaky], [1, 1]);
+  assert.deepEqual([clusters[1].failed, clusters[1].flaky], [0, 1]);
+  assert.deepEqual(failureGroups(clusters), [clusters[0]]);
+  assert.deepEqual(flakyGroups(clusters), [clusters[1]]);
+  assert.equal(knock.clusterId, clusters[1].id);
+  assert.equal(tests[3].clusterId, undefined);
+  // Groups from reports before 0.3 have no counts and stay failure groups.
+  const old = { ...clusters[0], failed: undefined, flaky: undefined };
+  assert.deepEqual(failureGroups([old]), [old]);
+  assert.deepEqual(flakyGroups([old]), []);
+});
+
+test('buildPrompt for a flaky group uses the failed attempt and says it passed on retry', () => {
+  const t = flakyTc('k', [GENERIC_TIMEOUT, overlayError('.mx_GenericEventListSummary')]);
+  const [c] = clusterFailures([t]);
+  const p = buildPrompt(c, [t], 6000);
+  assert.match(p, /mx_JumpToBottomButton.*intercepts pointer events/);
+  assert.match(p, /1 passed on retry/);
+  assert.match(p, /Status: flaky \(failed, then passed on retry\)/);
+  assert.match(p, /Failed steps: Click/); // from the failed attempt, not the passing retry
+  assert.ok(!p.includes('Fixture "browser"'));
 });
 
 test('flakeRate: retries and blips count, a lasting break does not', () => {
@@ -140,6 +200,69 @@ test('buildPrompt is redacted and bounded', () => {
   assert.ok(!p.includes('abcdefghijklmnopqrstu'));
 });
 
+// A run like the replayed Element ones: one large group carries the real cause.
+function runWithSharedCause(): TestCase[] {
+  const sdk = ['s1', 's2', 's3'].map((id) => tc(id, 'failed', 'page.evaluateHandle: TypeError: window.matrixcs.MemoryCryptoStore is not a constructor'));
+  const toast = tc('t1', 'failed', [
+    "Error: expect(locator).toBeVisible() failed — locator('.mx_Toast_toast').filter({ hasText: 'Notifications' })",
+    'Call log:',
+    "  - waiting for locator('.mx_Toast_toast')",
+    "    - found locator('.mx_Toast_toast').filter({ hasText: 'Failed to load service worker' }), intercepting action to run the handler",
+  ].join('\n'));
+  const shell = tc('m1', 'failed', "expect(locator).toBeVisible() failed — locator('.mx_MatrixChat')");
+  return [...sdk, toast, shell];
+}
+
+test('buildRunContext lists the other groups with their most specific evidence', () => {
+  const tests = runWithSharedCause();
+  const byId = new Map(tests.map((t) => [t.id, t]));
+  const clusters = clusterFailures(tests);
+  const shell = clusters.find((c) => c.signature.includes('mx_MatrixChat'))!;
+  const ctx = buildRunContext(shell, clusters, byId);
+  assert.match(ctx, /this run has 5 failed and 0 flaky tests in 3 groups/);
+  assert.match(ctx, /- 3 tests: .*MemoryCryptoStore is not a constructor/);
+  // the toast group's signature says "Notifications"; the evidence line names the toast that blocks
+  assert.match(ctx, /evidence: found locator\('\.mx_Toast_toast'\)\.filter\(\{ hasText: 'Failed to load service worker' \}\)/);
+  assert.ok(!ctx.includes('mx_MatrixChat'), 'the group itself is not listed');
+  assert.equal(buildRunContext(clusters[0], [clusters[0]], byId), '', 'no context when the run has one group');
+  const many = Array.from({ length: 8 }, (_, i) => tc(`x${i}`, 'failed', `distinct failure ${'abcdefgh'[i]} happened`));
+  const manyClusters = clusterFailures(many);
+  const listed = buildRunContext(manyClusters[0], manyClusters, new Map(many.map((t) => [t.id, t]))).split('\n').filter((l) => l.startsWith('- '));
+  assert.equal(listed.length, 5, 'at most 5 other groups');
+});
+
+test('buildPrompt keeps run context within maxChars, shortens the body first, and redacts it', () => {
+  const t = tc('1', 'failed', 'boom '.repeat(400));
+  const [c] = clusterFailures([t]);
+  const ctx = 'Run context: other group failed with Bearer abcdefghijklmnopqrstu';
+  const p = buildPrompt(c, [t], 1000, [], ctx);
+  assert.ok(p.length <= 1000, `prompt is ${p.length} chars`);
+  assert.match(p, /\n\nRun context: other group failed with /, 'context is appended in full after the shortened body');
+  assert.ok(!p.includes('abcdefghijklmnopqrstu'));
+  // no room: the group's own evidence wins and the context is dropped
+  assert.ok(!buildPrompt(c, [t], 100, [], ctx).includes('Run context'));
+});
+
+test('explainClusters sends run context by default; SPECTRA_AI_RUN_CONTEXT=off removes it', async () => {
+  const prompts: string[] = [];
+  const fetchImpl: FetchLike = async (_url, init) => {
+    prompts.push(JSON.parse(init.body).messages[0].content);
+    return { ok: true, status: 200, text: async () => JSON.stringify({ content: [{ type: 'text', text: '{"summary":"S","likelyCause":"C","suggestedFix":"F","category":"environment","confidence":0.6}' }] }) };
+  };
+  const tests = runWithSharedCause();
+  const byId = new Map(tests.map((t) => [t.id, t]));
+  await explainClusters(clusterFailures(tests), byId, { ...aiOpts, maxClusters: 3 }, {}, fetchImpl);
+  assert.equal(prompts.length, 3);
+  assert.ok(prompts.every((p) => p.includes('Run context:')));
+  assert.match(prompts[2], /MemoryCryptoStore/, 'a small group sees the large group');
+  prompts.length = 0;
+  const off = aiOptionsFromEnv({ ANTHROPIC_API_KEY: 'k', SPECTRA_AI_RUN_CONTEXT: 'off' })!;
+  assert.equal(off.runContext, false);
+  assert.equal(aiOptionsFromEnv({ ANTHROPIC_API_KEY: 'k' })!.runContext, true);
+  await explainClusters(clusterFailures(tests), byId, { ...aiOpts, maxClusters: 3, runContext: false }, {}, fetchImpl);
+  assert.ok(prompts.every((p) => !p.includes('Run context:')));
+});
+
 test('explainClusters calls once per group, caches, caps calls and never throws', async () => {
   const calls: { url: string; body: any; headers: Record<string, string> }[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
@@ -159,6 +282,7 @@ test('explainClusters calls once per group, caches, caps calls and never throws'
   assert.equal(calls[0].headers.authorization ?? `Bearer ${calls[0].headers['x-api-key']}`, 'Bearer k');
   assert.ok(calls[0].headers['anthropic-version']);
   assert.equal(calls[0].body.model, 'test-model');
+  assert.equal(calls[0].body.max_tokens, MAX_OUTPUT_TOKENS);
   assert.equal(clusters[0].ai?.category, 'timing');
   assert.match(clusters[1].aiError ?? '', /529/);
   assert.equal(clusters[2].ai, undefined);
@@ -169,6 +293,21 @@ test('explainClusters calls once per group, caches, caps calls and never throws'
   assert.equal(r2.cacheHits, 1);
   assert.equal(calls.length, 0);
   assert.equal(clusters[0].ai?.cached, true);
+});
+
+test('callModel reports a reply cut off at max_tokens instead of a JSON parse error', async () => {
+  const cutOff = (body: object): FetchLike => async () => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  await assert.rejects(
+    callModel('p', aiOpts, cutOff({ stop_reason: 'max_tokens', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '{"summary": "cut' }] })),
+    /cut off at max_tokens \(1500\)/,
+  );
+  await assert.rejects(
+    callModel('p', { ...aiOpts, provider: 'openai' }, cutOff({ choices: [{ finish_reason: 'length', message: { content: '{"summary": "cut' } }] })),
+    /cut off at max_tokens/,
+  );
+  // thinking blocks are skipped; only the text is returned
+  const ok = await callModel('p', aiOpts, cutOff({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'T' }] }));
+  assert.equal(ok, 'T');
 });
 
 // The env action.yml produces when only an API key input is set: every other input is ''.
@@ -323,6 +462,16 @@ test('summary has the sticky marker, new failures and escapes pipes', () => {
   assert.match(md, /a \\\| b/);
   assert.match(md, /https:\/\/u\.github\.io\/r\/main\/1\/#\/test\/a/);
   assert.match(md, /1m 5s/);
+});
+
+test('summary counts only failure groups and gives flaky tests a likely cause', () => {
+  const f = tc('a', 'failed', 'boom');
+  const k = flakyTc('k', [GENERIC_TIMEOUT, overlayError('.mx_GenericEventListSummary')]);
+  const report: any = { run: { id: 'r', startedAt: '', durationMs: 1000 }, stats: { total: 2, passed: 0, failed: 1, flaky: 1, skipped: 0 }, tests: [f, k], clusters: clusterFailures([f, k]) };
+  const md = renderSummary(report);
+  assert.match(md, /Failure groups \(1\)/);
+  assert.match(md, /: 1 failed test</);
+  assert.match(md, /Flaky \(1\)[\s\S]*flake rate 0%\): locator\.click: Test timeout/);
 });
 
 test('safeJson cannot break out of a script context', () => {
