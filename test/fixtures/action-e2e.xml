@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Fixture for the Action end-to-end CI job: 5 tests, 1 passed, 2 failed (2 failure groups), 1 flaky, 1 skipped. -->
+<testsuites name="action-e2e" tests="5" failures="2" skipped="1" time="4.2">
+  <testsuite name="checkout" timestamp="2026-12-01T10:00:00" tests="5" failures="2" skipped="1" time="4.2">
+    <testcase name="adds item to cart" classname="checkout.spec.ts" time="0.8"/>
+    <testcase name="applies coupon" classname="checkout.spec.ts" time="1.1">
+      <failure message="Timed out 5000ms waiting for expect(locator).toBeVisible()" type="TimeoutError">Locator: getByRole('button', { name: 'Apply' })</failure>
+    </testcase>
+    <testcase name="shows total" classname="checkout.spec.ts" time="0.9">
+      <failure message="expect(received).toBe(expected) Expected: 42 Received: 41" type="AssertionError"/>
+    </testcase>
+    <testcase name="pays with card" classname="checkout.spec.ts" time="1.4">
+      <flakyFailure message="net::ERR_CONNECTION_RESET" type="Error"/>
+    </testcase>
+    <testcase name="pays with voucher" classname="checkout.spec.ts" time="0">
+      <skipped message="vouchers disabled"/>
+    </testcase>
+  </testsuite>
+</testsuites>

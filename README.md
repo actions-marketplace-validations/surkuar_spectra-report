@@ -1,6 +1,7 @@
 # Spectra Report
 
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-Spectra%20Playwright%20Report-7c3aed?logo=github)](https://github.com/marketplace/actions/spectra-playwright-report)
+[![npm](https://img.shields.io/npm/v/spectra-report?logo=npm)](https://www.npmjs.com/package/spectra-report)
 [![CI](https://github.com/surkuar/spectra-report/actions/workflows/ci.yml/badge.svg)](https://github.com/surkuar/spectra-report/actions/workflows/ci.yml)
 
 **Playwright test reports that tell you *why* tests failed, not just *which* ones.**
@@ -13,11 +14,12 @@ Spectra groups failures by root cause, adds an AI hint with the likely cause and
 - 🔁 **Flaky detection.** Flake rate per test, plus a copyable quarantine list.
 - 💬 **Meets developers on the PR.** A sticky PR comment and a summary on the Actions run page, both linking to the full report.
 - 📦 **Zero infrastructure.** One static HTML page, with no server, database or CDN. It opens from GitHub Pages, a CI artifact or your disk.
-- 🌗 **Dark mode, keyboard navigation, deep links** for every filter and test.
+- 🌗 **Light/dark switch, keyboard navigation, deep links** for every filter and test.
+- 📤 **Export** tests and failure groups (with AI hints) to CSV, or the page or full report to PDF.
 
 ![Failure groups with AI hints](docs/failure-groups.png)
 
-> Status: **v0.1 MVP**. Playwright is fully supported; any other framework works at a basic level through JUnit XML.
+> Status: **v0.2**. Playwright is fully supported; any other framework works at a basic level through JUnit XML.
 
 ---
 
@@ -26,10 +28,8 @@ Spectra groups failures by root cause, adds an AI hint with the likely cause and
 ### 1. Add the reporter
 
 ```bash
-npm i -D github:surkuar/spectra-report
+npm i -D spectra-report
 ```
-
-> Spectra is not on npm yet, so install it from GitHub as shown. An npm release (`npm i -D spectra-report`) is planned.
 
 ```ts
 // playwright.config.ts
@@ -92,7 +92,25 @@ Reports are published at:
 | A specific run | `https://<owner>.github.io/<repo>/<branch>/<run-number>/` |
 | All branches | `https://<owner>.github.io/<repo>/` |
 
-> ⚠️ On a **public** repo the Pages site is public, and that includes screenshots and traces. If your tests touch real customer data, set `publish: false` and upload `spectra-report/` as a workflow artifact instead.
+> ⚠️ **A GitHub Pages site is public, even when the repository is private** (unless your organization uses GitHub Enterprise Cloud with Pages access control). Anyone with the URL can read the reports, including screenshots, videos and traces. Spectra masks secrets in error messages, logs and text attachments (see [Redaction](#redaction)), but it cannot mask images, videos or traces. For a private repo, or tests that touch real customer data, set `publish: false` and upload `spectra-report/` as a workflow artifact instead:
+>
+> ```yaml
+>       - uses: surkuar/spectra-report@v0
+>         with:
+>           publish: false
+>       - uses: actions/upload-artifact@v4
+>         with:
+>           name: spectra-report
+>           path: spectra-report
+> ```
+
+### Redaction
+
+Before the report is written, Spectra masks secrets in error messages, stacks, code snippets, step titles and errors, stdout/stderr, inline text attachments and annotations: bearer tokens, `Authorization` headers, Anthropic, OpenAI, GitHub, AWS and Slack keys, JWTs, passwords in URLs and `key=value`, private keys and email addresses. The same text is what the PR comment, the job summary and the AI prompt see.
+
+It cannot mask **screenshots, videos or traces**, and it only knows common secret formats: a value typed with `fill()` shows up in a step title as it is. Keep real credentials out of test output, and rotate any secret that has appeared in a published report (old runs stay in the history of the `gh-pages` branch).
+
+To turn masking off, use `redact: false` (Action), `--no-redact` (CLI) or `SPECTRA_REDACT=off`.
 
 ---
 
@@ -122,6 +140,7 @@ spectra generate [options]
       --report-url <url>   Public URL, used for links in the summary
       --name <text>        Run name shown in the header
       --no-ai              Disable AI even if a key is set
+      --no-redact          Keep secrets in the report as they are
 
 spectra summary <reportDir> Print the markdown summary
 ```
@@ -142,18 +161,20 @@ In the Action: `results-dir: "spectra-results-1 spectra-results-2"`.
 
 ## AI hints
 
-AI is **off unless a key is set**. When it is on, Spectra:
+AI is **off unless a credential is set**: an API key, or for Anthropic a keyless credential (see [Anthropic without an API key](#anthropic-without-an-api-key)). When it is on, Spectra:
 
 1. groups failures deterministically (no AI) by a normalized error signature: numbers, ids and long strings are masked, and the locator is kept;
-2. sends **one** prompt per *new* group, with the signature, up to 3 example errors, code snippets and step titles;
+2. sends **one** prompt per *new* group, with the signature, up to 3 example errors, code snippets and step titles, plus a short **run context**: the run's 5 largest other groups (signature and one evidence line each), so a group whose cause shows up in another group's error (an SDK change, a build break, a blocking toast) can be linked to it; and a short **change context** in GitHub Actions: the PR title (or the merge-queue or push head commit), up to 8 commit subjects and the changed file paths, dependency manifests and lockfiles first, so a failure caused by the change under test (a dependency bump, a UI change, an edited fixture) can be traced to it. Commits and files need the commit range in the checkout (`fetch-depth: 0` in `actions/checkout`); with the default shallow checkout only the title is sent;
 3. stores the answer in `history.json` by signature, so the same failure tomorrow costs nothing;
 4. never fails your build because of AI. Errors and timeouts show on the group card instead.
 
-**Never sent:** screenshots, videos, traces, environment variables. **Masked before sending:** bearer tokens, `Authorization` headers, Anthropic, OpenAI, GitHub, AWS and Slack keys, JWTs, passwords in URLs and `key=value`, private keys and emails.
+**Never sent:** screenshots, videos, traces, environment variables, file contents and diffs (only changed file *paths*). **Masked before sending:** bearer tokens, `Authorization` headers, Anthropic, OpenAI, GitHub, AWS and Slack keys, JWTs, passwords in URLs and `key=value`, private keys and emails.
 
 | Env var / Action input | Default | Purpose |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` / `anthropic-api-key` | none | Enables Anthropic |
+| `ANTHROPIC_AUTH_TOKEN` | none | Enables Anthropic with an OAuth access token instead of a key |
+| `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` / `anthropic-federation-rule-id`, `anthropic-organization-id` | none | Enables Anthropic with Workload Identity Federation (no stored key) |
 | `OPENAI_API_KEY` / `openai-api-key` | none | Enables OpenAI or a compatible API |
 | `SPECTRA_AI_PROVIDER` / `ai-provider` | auto | `anthropic` or `openai` |
 | `SPECTRA_AI_MODEL` / `ai-model` | `claude-haiku-5-5` / `gpt-4.1-mini` | Any model your key can use |
@@ -161,9 +182,40 @@ AI is **off unless a key is set**. When it is on, Spectra:
 | `SPECTRA_AI_MAX_CLUSTERS` / `ai-max-groups` | `10` | Cap on calls per run |
 | `SPECTRA_AI_MAX_CHARS` | `6000` | Cap on prompt size per group |
 | `SPECTRA_AI_TIMEOUT_MS` | `30000` | Per-call timeout |
+| `SPECTRA_AI_RUN_CONTEXT=off` | on | Leave the run's other groups out of each prompt |
+| `SPECTRA_AI_CHANGE_CONTEXT=off` | on | Leave the PR title, commit subjects and changed file paths out of each prompt |
 | `SPECTRA_AI=off` | none | Force off |
 
 AI text is always labelled as a hint with a confidence score. Treat it as a starting point, not a diagnosis.
+
+### Anthropic without an API key
+
+Anthropic calls go through the official SDK, so Spectra accepts any credential the SDK does. An API key, when set, always wins. Without one, Spectra uses, in this order: `ANTHROPIC_AUTH_TOKEN`, then Workload Identity Federation or an `ant auth login` profile.
+
+**In GitHub Actions, with no stored key (Workload Identity Federation).** GitHub issues a short-lived OIDC token for the job; Anthropic exchanges it for a short-lived access token. Nothing long-lived is kept in GitHub.
+
+1. In the Claude Console, once: create a service account, register the issuer `https://token.actions.githubusercontent.com`, and create a federation rule that matches your repository and branch (for example `repo:your-org/your-repo:ref:refs/heads/main`) and targets that service account. A rule that matches `repo:your-org/*` without a ref also matches fork pull requests. See [Workload Identity Federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation).
+2. In the workflow:
+
+```yaml
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write          # lets the job request an OIDC token
+
+# ...
+      - name: Spectra Report
+        if: always()
+        uses: surkuar/spectra-report@v0
+        with:
+          anthropic-federation-rule-id: fdrl_...          # not secrets
+          anthropic-organization-id: 00000000-0000-0000-0000-000000000000
+          # anthropic-workspace-id: wrkspc_...            # if the rule covers several workspaces
+```
+
+The Action fetches the OIDC token (audience `https://api.anthropic.com`, see `anthropic-oidc-audience`) right before generating the report, masks it in the log and deletes it after. Pull requests from forks cannot request an OIDC token, so they get no AI hints, as with secrets.
+
+**On your machine.** Run `ant auth login` once, then `SPECTRA_AI_PROVIDER=anthropic npx spectra generate`. The SDK uses your signed-in profile, so no key is written anywhere.
 
 ---
 
@@ -181,11 +233,12 @@ AI text is always labelled as a hint with a confidence score. Treat it as a star
 | `keep-runs` | `20` | Run folders kept per branch |
 | `comment-on-pr` | `true` | Sticky PR comment |
 | `job-summary` | `true` | Summary on the Actions run page |
+| `redact` | `true` | Mask secrets in the report (see [Redaction](#redaction)) |
 | `github-token` | `github.token` | Needs `contents: write`, `pull-requests: write` |
 | `fail-on-failure` | `false` | Fail the step when tests failed |
 | AI inputs | none | See the AI table above |
 
-**Outputs:** `report-url`, `total`, `passed`, `failed`, `flaky`, `pass-rate`.
+**Outputs:** `report-url`, `total`, `passed`, `failed`, `flaky`, `skipped`, `failure-groups`, `pass-rate`.
 
 **Forked PRs** get a read-only token, so Spectra skips publishing and commenting there and still writes the job summary.
 

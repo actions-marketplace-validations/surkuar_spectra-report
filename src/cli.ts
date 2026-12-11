@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { generate } from './generate.js';
+import { failureGroups } from './cluster.js';
 import { passRate, VERSION } from './util.js';
 
 const HELP = `spectra ${VERSION}: AI-assisted test reports
@@ -19,10 +20,14 @@ generate options:
       --report-url <url>   Public URL of this report, used in summary links
       --name <text>        Run name shown in the report
       --no-ai              Disable AI analysis even if an API key is set
+      --no-redact          Keep secrets in the report as they are (default: masked; also SPECTRA_REDACT=off)
 
-AI (optional) is enabled when ANTHROPIC_API_KEY or OPENAI_API_KEY is set.
+AI (optional) is enabled when ANTHROPIC_API_KEY or OPENAI_API_KEY is set, or for Anthropic without a key:
+  ANTHROPIC_AUTH_TOKEN, Workload Identity Federation (ANTHROPIC_FEDERATION_RULE_ID + ANTHROPIC_ORGANIZATION_ID
+  + ANTHROPIC_IDENTITY_TOKEN_FILE), or SPECTRA_AI_PROVIDER=anthropic with an \`ant auth login\` profile.
   SPECTRA_AI_PROVIDER=anthropic|openai  SPECTRA_AI_MODEL=<model>  SPECTRA_AI_BASE_URL=<url>
   SPECTRA_AI_MAX_CLUSTERS=10  SPECTRA_AI_MAX_CHARS=6000  SPECTRA_AI_TIMEOUT_MS=30000
+  SPECTRA_AI_RUN_CONTEXT=off  (leave the run's other groups out of each prompt)
 `;
 
 function parseArgs(argv: string[]) {
@@ -32,7 +37,7 @@ function parseArgs(argv: string[]) {
     bools: new Set(),
   };
   const alias: Record<string, string> = { r: 'results', j: 'junit', o: 'out', h: 'help', v: 'version' };
-  const booleans = new Set(['no-ai', 'help', 'version']);
+  const booleans = new Set(['no-ai', 'no-redact', 'help', 'version']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('-')) {
@@ -79,11 +84,15 @@ async function main(): Promise<number> {
       reportUrl: args.flags['report-url']?.[0],
       runName: args.flags.name?.[0],
       ai: args.bools.has('no-ai') ? false : undefined,
+      redact: args.bools.has('no-redact') ? false : undefined,
     });
     const s = report.stats;
+    // `failure-groups` keeps counting only groups with a failed test: workflows may gate on it.
+    const groups = failureGroups(report.clusters).length;
+    const flakyOnly = report.clusters.length - groups;
     console.error(
       `spectra: ${s.total} tests, ${s.passed} passed, ${s.failed} failed, ${s.flaky} flaky, ${s.skipped} skipped, ` +
-        `${report.clusters.length} failure group(s) -> ${path.resolve(outDir, 'index.html')}`,
+        `${groups} failure group(s)${flakyOnly ? `, ${flakyOnly} flaky group(s)` : ''} -> ${path.resolve(outDir, 'index.html')}`,
     );
     setGithubOutputs({
       total: s.total,
@@ -92,7 +101,7 @@ async function main(): Promise<number> {
       flaky: s.flaky,
       skipped: s.skipped,
       'pass-rate': (passRate(s) * 100).toFixed(1),
-      'failure-groups': report.clusters.length,
+      'failure-groups': groups,
     });
     return 0;
   }

@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { clusterFailures } from './cluster.js';
 import { annotateWithHistory, loadHistory, nextHistory } from './history.js';
 import { aiOptionsFromEnv, explainClusters } from './ai.js';
+import { changeSetFromEnv } from './changes.js';
 import { importJUnit } from './importers/junit.js';
+import { redactTest } from './redact.js';
 import { renderSummary } from './summary.js';
 import { computeStats, VERSION } from './util.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -51,6 +53,10 @@ export function safeJson(value) {
         .replace(/\u2028/g, '\\u2028')
         .replace(/\u2029/g, '\\u2029');
 }
+function redactFromEnv(env = process.env) {
+    const v = env.SPECTRA_REDACT?.trim().toLowerCase();
+    return !(v === 'off' || v === 'false' || v === '0');
+}
 export async function generate(opts) {
     const log = opts.log ?? ((m) => console.error(m));
     const raws = [];
@@ -77,14 +83,25 @@ export async function generate(opts) {
             for (const att of a.attachments)
                 if (att.path && !att.path.startsWith('data/'))
                     att.path = `data/${att.path}`;
+    // Before clustering, so the summary, the AI prompt and the report all see masked text.
+    if (opts.redact ?? redactFromEnv()) {
+        let masked = 0;
+        for (const t of tests)
+            masked += redactTest(t);
+        if (masked)
+            log(`spectra: masked secrets in ${masked} field(s) of the report`);
+    }
+    else
+        log('spectra: redaction is off; the report contains test output as it is');
     const history = loadHistory(opts.historyFile);
     annotateWithHistory(tests, history);
     const clusters = clusterFailures(tests);
-    const ai = opts.ai === false ? undefined : (opts.ai ?? aiOptionsFromEnv());
+    const ai = opts.ai === false ? undefined : (opts.ai ?? aiOptionsFromEnv(process.env, log));
     const aiCache = { ...history.aiCache };
     if (ai && clusters.length) {
         const byId = new Map(tests.map((t) => [t.id, t]));
-        const r = await explainClusters(clusters, byId, ai, aiCache, opts.fetchImpl, log);
+        const changes = ai.changes ?? (ai.changeContext === false ? undefined : changeSetFromEnv());
+        const r = await explainClusters(clusters, byId, { ...ai, changes }, aiCache, opts.fetchImpl, log);
         log(`spectra: AI analysed ${r.calls} group(s), ${r.cacheHits} from cache, ${r.errors} error(s) [${ai.provider}/${ai.model}]`);
     }
     const stats = computeStats(tests);
