@@ -5,8 +5,40 @@ import { failureGroups } from './cluster.js';
 
 export const COMMENT_MARKER = '<!-- spectra-report -->';
 
-function esc(s: string): string {
-  return s.replace(/\|/g, '\\|').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r?\n/g, ' ');
+/**
+ * Makes text that Spectra does not control (test titles, error messages, AI hints that error
+ * text can steer) inert in GitHub markdown: no links, images, headings, emphasis, HTML or table
+ * breaks, and no @-mentions that would notify people. The result is one line.
+ */
+export function esc(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/[\\`*_[\]()#!|~$]/g, '\\$&')
+    .replace(/@/g, '@\u200b')
+    .replace(/[\r\n]+/g, ' ');
+}
+
+/**
+ * For text inside a raw HTML block (the `<details><summary>` line). GitHub does not parse
+ * markdown there, so backslash escapes would show; HTML escaping alone makes it inert.
+ */
+export function escHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/@/g, '@\u200b')
+    .replace(/[\r\n]+/g, ' ');
+}
+
+/** A fenced code block whose fence is longer than any run of backticks in the text (CommonMark). */
+export function codeBlock(text: string): string[] {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(Math.max(3, longest + 1));
+  return [fence, text, fence];
 }
 
 function testName(t: TestCase): string {
@@ -59,7 +91,7 @@ export function renderSummary(report: Report, opts: { maxRows?: number } = {}): 
       const badge = c.ai ? ` · ${c.ai.category} · ${Math.round(c.ai.confidence * 100)}% confidence` : '';
       const n = c.failed ?? c.testIds.length;
       const alsoFlaky = c.flaky ? ` (+${c.flaky} flaky)` : '';
-      lines.push(`<details><summary><b>${esc(truncate(c.title, 110))}</b>: ${n} failed test${n === 1 ? '' : 's'}${alsoFlaky}${badge}</summary>`, '');
+      lines.push(`<details><summary><b>${escHtml(truncate(c.title, 110))}</b>: ${n} failed test${n === 1 ? '' : 's'}${alsoFlaky}${badge}</summary>`, '');
       if (c.ai) {
         lines.push(`**AI hint:** ${esc(c.ai.summary)}`, '');
         lines.push(`**Likely cause:** ${esc(c.ai.likelyCause)}`, '');
@@ -67,7 +99,7 @@ export function renderSummary(report: Report, opts: { maxRows?: number } = {}): 
       }
       const examples = c.testIds.slice(0, 5).map((id) => byId.get(id)).filter((t): t is TestCase => !!t);
       lines.push(examples.map((t) => `- ${testName(t)}`).join('\n'));
-      lines.push('', '```', truncate(c.sampleError, 600), '```', '', '</details>', '');
+      lines.push('', ...codeBlock(truncate(c.sampleError, 600)), '', '</details>', '');
     }
   }
 
