@@ -17,9 +17,11 @@ Spectra groups failures by root cause, adds an AI hint with the likely cause and
 - 🌗 **Light/dark switch, keyboard navigation, deep links** for every filter and test.
 - 📤 **Export** tests and failure groups (with AI hints) to CSV, or the page or full report to PDF.
 
-![Failure groups with AI hints](docs/failure-groups.png)
+**[Open the live demo report →](https://surkuar.github.io/spectra-report/demo/)** It is built from the sample suite in `examples/demo`, and its AI hints are labelled sample output.
 
-> Status: **v0.2**. Playwright is fully supported; any other framework works at a basic level through JUnit XML.
+[![Failure groups with AI hints](docs/failure-groups.png)](https://surkuar.github.io/spectra-report/demo/)
+
+> Status: **v0.3**. Playwright is fully supported; any other framework works at a basic level through JUnit XML.
 
 ---
 
@@ -330,6 +332,15 @@ src/generate.ts       builds the static report
 viewer/index.html     the report UI (vanilla JS, no build step)
 action.yml            composite GitHub Action
 ```
+
+### Releasing
+
+1. Bump `version` in `package.json` (for example `npm version patch --no-git-tag-version`), run `npm run build`, and merge that to `main`.
+2. Push a matching tag from `main`: `git tag v0.2.1 && git push origin v0.2.1`.
+
+The `release` workflow then checks that the tag matches `package.json`, builds, runs the tests, checks `dist/` is current and publishes to npm with provenance. It uses npm [trusted publishing](https://docs.npmjs.com/trusted-publishers/), so no npm token is stored in the repo. Set it up once on npmjs.com under `spectra-report` > Settings > Trusted Publisher > GitHub Actions: user `surkuar`, repository `spectra-report`, workflow `release.yml`, environment empty, with publish allowed (not only stage publish).
+
+Only full version tags (`v1.2.3`) publish. Move the `v0` tag that Action users pin to yourself when a release is ready for them.
 
 ## Roadmap
 
