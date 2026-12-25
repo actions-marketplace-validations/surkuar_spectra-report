@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { clusterFailures, errorSignature, extractLocator, failureGroups, flakyGroups, normalizeLine, primaryError } from '../src/cluster.js';
 import { flakeRate, annotateWithHistory, boundAiCache, emptyHistory, nextHistory } from '../src/history.js';
 import { redact, redactTest } from '../src/redact.js';
@@ -55,6 +57,25 @@ test('same cause with different timeouts groups together; different locators do 
   assert.equal(clusters[0].testIds.length, 2);
   assert.equal(tests[0].clusterId, clusters[0].id);
   assert.equal(tests[3].clusterId, undefined);
+});
+
+test('long locators are preserved in signatures instead of collapsing to <STR>', () => {
+  const toc = `Error: expect(locator).toHaveText(expected) failed\n\nLocator: locator('mobile-starlight-toc [aria-current="true"]')`;
+  const total = `Error: expect(locator).toHaveText(expected) failed\n\nLocator: locator('[data-testid="checkout-summary-total-amount"]')`;
+  const row1 = `Error: expect(locator).toHaveText(expected) failed\n\nLocator: locator('[data-testid="checkout-summary-order-row-12-total-amount"]')`;
+  const row2 = `Error: expect(locator).toHaveText(expected) failed\n\nLocator: locator('[data-testid="checkout-summary-order-row-99-total-amount"]')`;
+
+  const tocSig = errorSignature({ message: toc });
+  const totalSig = errorSignature({ message: total });
+  assert.notEqual(tocSig, totalSig);
+  assert.ok(tocSig.includes(`locator('mobile-starlight-toc [aria-current="true"]')`), tocSig);
+  assert.ok(totalSig.includes(`locator('[data-testid="checkout-summary-total-amount"]')`), totalSig);
+  assert.ok(!tocSig.includes('<STR>'), tocSig);
+  // Volatile numbers inside a long locator still normalize so equal causes group together.
+  assert.equal(errorSignature({ message: row1 }), errorSignature({ message: row2 }));
+
+  const clusters = clusterFailures([tc('1', 'failed', toc), tc('2', 'failed', total)]);
+  assert.equal(clusters.length, 2);
 });
 
 // Shaped like element-hq/element-web#29698: a flaky timeout whose real cause is in the second error.
@@ -941,4 +962,62 @@ test('VERSION is the version in package.json', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
   assert.equal(VERSION, pkg.version);
   assert.match(VERSION, /^\d+\.\d+\.\d+/);
+});
+
+test('CLI rejects unknown flags and values on boolean flags', () => {
+  const cliPath = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+  const typo = spawnSync(process.execPath, [cliPath, 'generate', '--resutls', 'out/'], { encoding: 'utf8' });
+  assert.equal(typo.status, 1);
+  assert.match(typo.stderr, /Unknown option --resutls/);
+  assert.match(typo.stderr, /did you mean --results\?/);
+  assert.match(typo.stderr, /Usage:/);
+
+  const boolVal = spawnSync(process.execPath, [cliPath, 'generate', '--no-ai=x'], { encoding: 'utf8' });
+  assert.equal(boolVal.status, 1);
+  assert.match(boolVal.stderr, /Option --no-ai does not take a value/);
+
+  const wrongCmdFlag = spawnSync(process.execPath, [cliPath, 'summary', '--results', 'out/'], { encoding: 'utf8' });
+  assert.equal(wrongCmdFlag.status, 1);
+  assert.match(wrongCmdFlag.stderr, /Unknown option --results/);
+});
+
+test('CLI usage errors: flags before the command, odd command names, bad suggestions, missing values', () => {
+  const cliPath = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8' });
+
+  // A flag before the command is rejected, not silently checked against generate's flags.
+  const leading = run('-o', 'x', 'summary', 'dir');
+  assert.equal(leading.status, 1);
+  assert.match(leading.stderr, /^spectra: Option -o must come after the command/);
+  assert.equal(run('--help').status, 1, '--help alone still prints the usage (no command: exit 1)');
+  assert.match(run('--version').stdout, /^\d+\.\d+\.\d+/);
+  assert.match(run('--version', 'generate').stdout, /^\d+\.\d+\.\d+/);
+
+  // Command names that exist on Object.prototype are unknown commands, not crashes.
+  for (const name of ['constructor', 'toString', '__proto__']) {
+    const r = run(name, '--x');
+    assert.equal(r.status, 1, name);
+    assert.match(r.stderr, new RegExp(`Unknown command: ${name}`), name);
+    assert.doesNotMatch(r.stderr, /TypeError/, name);
+  }
+  assert.equal(run('nope', '--help').status, 0, '--help after an unknown command still prints the usage');
+
+  // A short typo is not matched to an unrelated flag.
+  const foo = run('generate', '--foo', 'x');
+  assert.equal(foo.status, 1);
+  assert.match(foo.stderr, /Unknown option --foo\n/);
+  assert.doesNotMatch(foo.stderr, /did you mean/);
+  assert.match(run('generate', '--histroy', 'x').stderr, /did you mean --history\?/);
+
+  // The next flag is not taken as a value.
+  const missing = run('generate', '--out', '--no-ai');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Missing value for --out/);
+  assert.match(run('generate', '--out').stderr, /Missing value for --out/);
+
+  // Every usage error starts with the same prefix as other CLI errors.
+  assert.match(run('generate', '--no-ai=x').stderr, /^spectra: Option --no-ai does not take a value/);
+
+  // --no-redact is a known flag of generate.
+  assert.doesNotMatch(run('generate', '--no-redact', '-r', 'does-not-exist').stderr, /Unknown option/);
 });
